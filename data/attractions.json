@@ -1,0 +1,295 @@
+{
+  "meta": {
+    "park": "Tokyo DisneySea",
+    "version": "2026.12",
+    "wait_time_unit": "minutes",
+    "note": "base_wait_by_hourは9時〜21時の標準的な休日ベースの目安待ち時間"
+  },
+  "attractions": [
+    {
+      "id": "frozen_journey",
+      "name": "アナとエルサのフローズンジャーニー",
+      "area": "fantasy_springs",
+      "dpa_available": true,
+      "dpa_price": 2500,
+      "duration_min": 7,
+      "single_rider": true,
+      "line_cut_before_close_min": 90,
+      "base_wait_by_hour": {
+        "09": 140, "10": 165, "11": 170, "12": 160, "13": 150,
+        "14": 155, "15": 155, "16": 145, "17": 135, "18": 120,
+        "19": 100, "20": 85, "21": 0
+      }
+    },
+    {
+      "id": "rapunzel_lantern",
+      "name": "ラプンツェルのランタンフェスティバル",
+      "area": "fantasy_springs",
+      "dpa_available": true,
+      "dpa_price": 2000,
+      "duration_min": 5,
+      "single_rider": false,
+      "line_cut_before_close_min": 60,
+      "base_wait_by_hour": {
+        "09": 70, "10": 90, "11": 100, "12": 90, "13": 85,
+        "14": 90, "15": 95, "16": 90, "17": 80, "18": 75,
+        "19": 65, "20": 50, "21": 0
+      }
+    },
+    {
+      "id": "peter_pan",
+      "name": "ピーターパンのネバーランドアドベンチャー",
+      "area": "fantasy_springs",
+      "dpa_available": true,
+      "dpa_price": 2000,
+      "duration_min": 6,
+      "single_rider": true,
+      "line_cut_before_close_min": 60,
+      "base_wait_by_hour": {
+        "09": 60, "10": 80, "11": 85, "12": 80, "13": 75,
+        "14": 80, "15": 85, "16": 80, "17": 70, "18": 60,
+        "19": 50, "20": 40, "21": 0
+      }
+    },
+    {
+      "id": "tinkerbell_buggy",
+      "name": "フェアリー・ティンカーベルのビジーバギー",
+      "area": "fantasy_springs",
+      "dpa_available": false,
+      "dpa_price": 0,
+      "duration_min": 2,
+      "single_rider": false,
+      "line_cut_before_close_min": 45,
+      "base_wait_by_hour": {
+        "09": 35, "10": 45, "11": 50, "12": 45, "13": 45,
+        "14": 50, "15": 50, "16": 45, "17": 40, "18": 35,
+        "19": 30, "20": 25, "21": 0
+      }
+    },
+    {
+      "id": "soaring",
+      "name": "ソアリン：ファンタスティック・フライト",
+      "area": "mediterranean_harbor",
+      "dpa_available": true,
+      "dpa_price": 2500,
+      "duration_min": 5,
+      "single_rider": false,
+      "line_cut_before_close_min": 90,
+      "base_wait_by_hour": {
+        "09": 135, "10": 155, "11": 160, "12": 150, "13": 140,
+        "14": 145, "15": 145, "16": 135, "17": 125, "18": 110,
+        "19": 95, "20": 80, "21": 0
+      }
+    },
+    {
+      "id": "venetian_gondolas",
+      "name": "ヴェネツィアン・ゴンドラ",
+      "area": "mediterranean_harbor",
+      "dpa_available": false,
+      "dpa_price": 0,
+      "duration_min": 12,
+      "single_rider": false,
+      "line_cut_before_close_min": 45,
+      "base_wait_by_hour": {
+        "09": 15, "10": 25, "11": 35, "12": 40, "13": 40,
+        "14": 45, "15": 45, "16": 40, "17": 35, "18": 30,
+        "19": 25, "20": 20, "21": 0
+      }
+    },
+    {
+      "id": "toy_story_mania",
+      "name": "トイ・ストーリー・マニア！",
+      "area": "american_waterfront",
+      "dpa_available": true,
+      "dpa_price": 2000,
+      "duration_min": 7,
+      "single_rider": false,
+      "line_cut_before_close_min": 75,
+      "base_wait_by_hour": {
+        "09": 100, "10": 120, "11": 125, "12": 120, "13": 115,
+        "14": 120, "15": 120, "16": 115, "17": 105, "18": 95,
+        "19": 80, "20": 65, "21": 0
+      }
+    },
+    {
+      "id": "tower_of_terror",
+      "name": "タワー・オブ・テラー",
+      "area": "american_waterfront",
+      "dpa_available": true,
+      "dpa_price": 1500,
+      "duration_min": 2,
+      "single_rider": false,
+      "line_cut_before_close_min": 60,
+      "base_wait_by_hour": {
+        "09": 85, "10": 115, "11": 125, "12": 115, "13": 110,
+        "14": 115, "15": 120, "16": 110, "17": 100, "18": 85,
+        "19": 70, "20": 55, "21": 0
+      }
+    },
+    {
+      "id": "turtle_talk",
+      "name": "タートル・トーク",
+      "area": "american_waterfront",
+      "dpa_available": false,
+      "dpa_price": 0,
+      "duration_min": 30,
+      "single_rider": false,
+      "line_cut_before_close_min": 30,
+      "base_wait_by_hour": {
+        "09": 15, "10": 20, "11": 25, "12": 25, "13": 25,
+        "14": 30, "15": 30, "16": 25, "17": 20, "18": 15,
+        "19": 15, "20": 10, "21": 0
+      }
+    },
+    {
+      "id": "nemo_searider",
+      "name": "ニモ＆フレンズ・シーライダー",
+      "area": "port_discovery",
+      "dpa_available": false,
+      "dpa_price": 0,
+      "duration_min": 5,
+      "single_rider": false,
+      "line_cut_before_close_min": 30,
+      "base_wait_by_hour": {
+        "09": 15, "10": 25, "11": 30, "12": 25, "13": 25,
+        "14": 30, "15": 30, "16": 25, "17": 20, "18": 15,
+        "19": 15, "20": 10, "21": 0
+      }
+    },
+    {
+      "id": "indiana_jones",
+      "name": "インディ・ジョーンズ・アドベンチャー",
+      "area": "lost_river_delta",
+      "dpa_available": true,
+      "dpa_price": 1500,
+      "duration_min": 3,
+      "single_rider": true,
+      "line_cut_before_close_min": 60,
+      "base_wait_by_hour": {
+        "09": 85, "10": 115, "11": 125, "12": 120, "13": 110,
+        "14": 115, "15": 120, "16": 110, "17": 95, "18": 80,
+        "19": 65, "20": 50, "21": 0
+      }
+    },
+    {
+      "id": "raging_spirits",
+      "name": "レイジングスピリッツ",
+      "area": "lost_river_delta",
+      "dpa_available": true,
+      "dpa_price": 1500,
+      "duration_min": 2,
+      "single_rider": true,
+      "line_cut_before_close_min": 60,
+      "base_wait_by_hour": {
+        "09": 45, "10": 75, "11": 85, "12": 80, "13": 75,
+        "14": 80, "15": 85, "16": 80, "17": 70, "18": 60,
+        "19": 45, "20": 35, "21": 0
+      }
+    },
+    {
+      "id": "sindbad",
+      "name": "シンドバッド・ストーリーブック・ヴォヤッジ",
+      "area": "arabian_coast",
+      "dpa_available": false,
+      "dpa_price": 0,
+      "duration_min": 10,
+      "single_rider": false,
+      "line_cut_before_close_min": 15,
+      "base_wait_by_hour": {
+        "09": 5, "10": 10, "11": 15, "12": 15, "13": 15,
+        "14": 20, "15": 20, "16": 15, "17": 10, "18": 10,
+        "19": 5, "20": 5, "21": 0
+      }
+    },
+    {
+      "id": "magic_lamp_theater",
+      "name": "マジックランプシアター",
+      "area": "arabian_coast",
+      "dpa_available": false,
+      "dpa_price": 0,
+      "duration_min": 23,
+      "single_rider": false,
+      "line_cut_before_close_min": 30,
+      "base_wait_by_hour": {
+        "09": 15, "10": 25, "11": 35, "12": 35, "13": 35,
+        "14": 40, "15": 40, "16": 35, "17": 25, "18": 20,
+        "19": 15, "20": 15, "21": 0
+      }
+    },
+    {
+      "id": "jasmine_carpets",
+      "name": "ジャスミンのフライングカーペット",
+      "area": "arabian_coast",
+      "dpa_available": false,
+      "dpa_price": 0,
+      "duration_min": 2,
+      "single_rider": false,
+      "line_cut_before_close_min": 20,
+      "base_wait_by_hour": {
+        "09": 15, "10": 20, "11": 25, "12": 25, "13": 25,
+        "14": 30, "15": 25, "16": 25, "17": 20, "18": 15,
+        "19": 15, "20": 10, "21": 0
+      }
+    },
+    {
+      "id": "flounder_coaster",
+      "name": "フランダーのフライングフィッシュコースター",
+      "area": "mermaid_lagoon",
+      "dpa_available": false,
+      "dpa_price": 0,
+      "duration_min": 1,
+      "single_rider": false,
+      "line_cut_before_close_min": 20,
+      "base_wait_by_hour": {
+        "09": 15, "10": 25, "11": 30, "12": 25, "13": 25,
+        "14": 30, "15": 30, "16": 25, "17": 20, "18": 15,
+        "19": 15, "20": 10, "21": 0
+      }
+    },
+    {
+      "id": "scuttle_scooters",
+      "name": "スカットルのスクーター",
+      "area": "mermaid_lagoon",
+      "dpa_available": false,
+      "dpa_price": 0,
+      "duration_min": 2,
+      "single_rider": false,
+      "line_cut_before_close_min": 20,
+      "base_wait_by_hour": {
+        "09": 10, "10": 15, "11": 20, "12": 20, "13": 20,
+        "14": 25, "15": 25, "16": 20, "17": 15, "18": 10,
+        "19": 10, "20": 10, "21": 0
+      }
+    },
+    {
+      "id": "journey_to_center",
+      "name": "センター・オブ・ジ・アース",
+      "area": "mysterious_island",
+      "dpa_available": true,
+      "dpa_price": 2000,
+      "duration_min": 3,
+      "single_rider": false,
+      "line_cut_before_close_min": 75,
+      "base_wait_by_hour": {
+        "09": 110, "10": 145, "11": 155, "12": 145, "13": 135,
+        "14": 145, "15": 145, "16": 135, "17": 120, "18": 105,
+        "19": 85, "20": 70, "21": 0
+      }
+    },
+    {
+      "id": "20000_leagues",
+      "name": "海底2万マイル",
+      "area": "mysterious_island",
+      "dpa_available": false,
+      "dpa_price": 0,
+      "duration_min": 5,
+      "single_rider": false,
+      "line_cut_before_close_min": 20,
+      "base_wait_by_hour": {
+        "09": 15, "10": 25, "11": 30, "12": 30, "13": 30,
+        "14": 35, "15": 35, "16": 30, "17": 25, "18": 20,
+        "19": 15, "20": 10, "21": 0
+      }
+    }
+  ]
+}

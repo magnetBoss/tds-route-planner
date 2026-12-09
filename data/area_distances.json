@@ -1,0 +1,87 @@
+{
+  "meta": {
+    "unit": "minutes",
+    "same_area_walk_min": 2
+  },
+  "area_names": {
+    "entrance": "エントランス",
+    "mediterranean_harbor": "メディテレーニアンハーバー",
+    "american_waterfront": "アメリカンウォーターフロント",
+    "port_discovery": "ポートディスカバリー",
+    "lost_river_delta": "ロストリバーデルタ",
+    "arabian_coast": "アラビアンコースト",
+    "mermaid_lagoon": "マーメイドラグーン",
+    "mysterious_island": "ミステリアスアイランド",
+    "fantasy_springs": "ファンタジースプリングス"
+  },
+  "walk_matrix_min": {
+    "entrance": {
+      "entrance": 0, "mediterranean_harbor": 3, "american_waterfront": 8,
+      "port_discovery": 13, "lost_river_delta": 16, "arabian_coast": 15,
+      "mermaid_lagoon": 12, "mysterious_island": 7, "fantasy_springs": 20
+    },
+    "mediterranean_harbor": {
+      "entrance": 3, "mediterranean_harbor": 0, "american_waterfront": 6,
+      "port_discovery": 10, "lost_river_delta": 13, "arabian_coast": 12,
+      "mermaid_lagoon": 9, "mysterious_island": 4, "fantasy_springs": 17
+    },
+    "american_waterfront": {
+      "entrance": 8, "mediterranean_harbor": 6, "american_waterfront": 0,
+      "port_discovery": 7, "lost_river_delta": 12, "arabian_coast": 15,
+      "mermaid_lagoon": 13, "mysterious_island": 9, "fantasy_springs": 18
+    },
+    "port_discovery": {
+      "entrance": 13, "mediterranean_harbor": 10, "american_waterfront": 7,
+      "port_discovery": 0, "lost_river_delta": 5, "arabian_coast": 9,
+      "mermaid_lagoon": 8, "mysterious_island": 6, "fantasy_springs": 11
+    },
+    "lost_river_delta": {
+      "entrance": 16, "mediterranean_harbor": 13, "american_waterfront": 12,
+      "port_discovery": 5, "lost_river_delta": 0, "arabian_coast": 5,
+      "mermaid_lagoon": 7, "mysterious_island": 10, "fantasy_springs": 6
+    },
+    "arabian_coast": {
+      "entrance": 15, "mediterranean_harbor": 12, "american_waterfront": 15,
+      "port_discovery": 9, "lost_river_delta": 5, "arabian_coast": 0,
+      "mermaid_lagoon": 4, "mysterious_island": 8, "fantasy_springs": 6
+    },
+    "mermaid_lagoon": {
+      "entrance": 12, "mediterranean_harbor": 9, "american_waterfront": 13,
+      "port_discovery": 8, "lost_river_delta": 7, "arabian_coast": 4,
+      "mermaid_lagoon": 0, "mysterious_island": 4, "fantasy_springs": 9
+    },
+    "mysterious_island": {
+      "entrance": 7, "mediterranean_harbor": 4, "american_waterfront": 9,
+      "port_discovery": 6, "lost_river_delta": 10, "arabian_coast": 8,
+      "mermaid_lagoon": 4, "mysterious_island": 0, "fantasy_springs": 14
+    },
+    "fantasy_springs": {
+      "entrance": 20, "mediterranean_harbor": 17, "american_waterfront": 18,
+      "port_discovery": 11, "lost_river_delta": 6, "arabian_coast": 6,
+      "mermaid_lagoon": 9, "mysterious_island": 14, "fantasy_springs": 0
+    }
+  },
+  "transits": [
+    {
+      "id": "electric_railway",
+      "name": "ディズニーシー・エレクトリックレールウェイ",
+      "from": "american_waterfront",
+      "to": "port_discovery",
+      "bidirectional": true,
+      "ride_min": 3,
+      "avg_wait_min": 10,
+      "fatigue_reduction": true
+    },
+    {
+      "id": "steamer_line",
+      "name": "ディズニーシー・トランジットスチーマーライン",
+      "from": "mediterranean_harbor",
+      "to": "lost_river_delta",
+      "bidirectional": true,
+      "ride_min": 7,
+      "avg_wait_min": 10,
+      "fatigue_reduction": true,
+      "note": "ハーバーショー開催前後は運休あり"
+    }
+  ]
+}
