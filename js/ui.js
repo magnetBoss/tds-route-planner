@@ -98,6 +98,9 @@ export function createUI({ attractionsData, distancesData, actions }) {
   let activeTab = 'recommend';
   let liveFilter = 'all'; // 'all' | 'must' | 'remaining'
   let liveRestFilter = 'popular'; // 'popular' | 'all'
+  let settingsAttrQuery = '';
+  let liveAttrQuery = '';
+  let liveRestQuery = '';
   let bulkImportDraft = '';
   let mapRouteMode = 'selected'; // 'selected' | 'timeline'
   let mapTapMode = 'dest'; // 'dest' | 'origin'
@@ -126,23 +129,6 @@ export function createUI({ attractionsData, distancesData, actions }) {
     toastTimer = setTimeout(() => {
       els.toast.classList.remove('is-visible');
     }, 2400);
-  }
-
-  function renderRestaurantOptions(selectedId = '') {
-    const groups = areaOrder
-      .map((areaId) => {
-        const list = RESTAURANTS.filter((r) => r.area === areaId);
-        if (list.length === 0) return '';
-        const opts = list
-          .map((r) => {
-            const tags = [r.mobileOrder ? 'MO' : '', r.prioritySeating ? 'PS' : ''].filter(Boolean).join('/');
-            return `<option value="${escapeHtml(r.id)}" ${r.id === selectedId ? 'selected' : ''}>${escapeHtml(r.name)}${tags ? ` (${tags})` : ''}</option>`;
-          })
-          .join('');
-        return `<optgroup label="${escapeHtml(areaNames[areaId] || areaId)}">${opts}</optgroup>`;
-      })
-      .join('');
-    return `<option value="">（指定なし / 自由入力）</option>${groups}`;
   }
 
   function openConfirmDialog({ title, message, confirmLabel, onConfirm }) {
@@ -805,7 +791,7 @@ export function createUI({ attractionsData, distancesData, actions }) {
                 : null;
 
               return `
-                <div class="attr-row">
+                <div class="attr-row" data-search-text="${escapeHtml(buildSearchHaystack([...getAttrSearchKeywords(attr), areaLabel]))}">
                   <div class="attr-row-head">
                     <div>
                       <div class="attr-row-name">${escapeHtml(attr.name)}</div>
@@ -893,7 +879,7 @@ export function createUI({ attractionsData, distancesData, actions }) {
                 .filter(Boolean)
                 .join(' ');
               return `
-                <div class="attr-row">
+                <div class="attr-row" data-search-text="${escapeHtml(buildSearchHaystack([...getRestSearchKeywords(rest), areaLabel]))}">
                   <div class="attr-row-head">
                     <div>
                       <div class="attr-row-name">${escapeHtml(rest.name)}</div>
@@ -1027,7 +1013,19 @@ export function createUI({ attractionsData, distancesData, actions }) {
           <button type="button" class="chip-btn ${liveFilter === 'must' ? 'is-active' : ''}" data-action="set-live-filter" data-filter="must">必須のみ</button>
           <button type="button" class="chip-btn ${liveFilter === 'remaining' ? 'is-active' : ''}" data-action="set-live-filter" data-filter="remaining">未体験</button>
         </div>
-        ${attrRowsHtml}
+        <div class="search-filter-wrap">
+          <input
+            type="search"
+            id="live-attr-search"
+            class="input combo-input"
+            value="${escapeHtml(liveAttrQuery)}"
+            placeholder="🔍 アトラクション名で検索（例：ソアリン・インディ）"
+            autocomplete="off"
+            aria-label="アトラクション名で検索"
+          />
+          <button type="button" class="combo-clear-btn" data-action="clear-search-filter" data-target="live-attr" aria-label="検索をクリア">✕</button>
+        </div>
+        <div id="live-attr-list">${attrRowsHtml}</div>
       </div>
 
       <div class="card">
@@ -1036,7 +1034,19 @@ export function createUI({ attractionsData, distancesData, actions }) {
           <button type="button" class="chip-btn ${liveRestFilter === 'popular' ? 'is-active' : ''}" data-action="set-live-rest-filter" data-filter="popular">MO・PS対応</button>
           <button type="button" class="chip-btn ${liveRestFilter === 'all' ? 'is-active' : ''}" data-action="set-live-rest-filter" data-filter="all">すべて (${RESTAURANTS.length})</button>
         </div>
-        ${restRowsHtml}
+        <div class="search-filter-wrap">
+          <input
+            type="search"
+            id="live-rest-search"
+            class="input combo-input"
+            value="${escapeHtml(liveRestQuery)}"
+            placeholder="🔍 レストラン名で検索（例：アレンデール・ザンビ）"
+            autocomplete="off"
+            aria-label="レストラン名で検索"
+          />
+          <button type="button" class="combo-clear-btn" data-action="clear-search-filter" data-target="live-rest" aria-label="検索をクリア">✕</button>
+        </div>
+        <div id="live-rest-list">${restRowsHtml}</div>
       </div>
 
       <div class="card">
@@ -1065,6 +1075,8 @@ export function createUI({ attractionsData, distancesData, actions }) {
         </div>
       </div>
     `;
+    applyLiveAttrFilter();
+    applyLiveRestFilter();
   }
 
   function renderLandmarksSvg(lm) {
@@ -1187,78 +1199,333 @@ export function createUI({ attractionsData, distancesData, actions }) {
     updateMapZoomBadge();
   }
 
-  function resolveOriginSelectValue(state, result) {
-    const isLive = Boolean(state.live.active);
-    const activePos = isLive && state.live.currentPos ? state.live.currentPos : null;
-    if (!activePos) return `area:${result.startArea}`;
-    const matchedAttr = attractions.find((a) => activePos.label === `${a.name}付近`);
-    if (matchedAttr) return `attr:${matchedAttr.id}`;
-    const matchedRest = RESTAURANTS.find((r) => activePos.label === `${r.name}付近`);
-    if (matchedRest) return `rest:${matchedRest.id}`;
-    return 'custom';
+  function normalizeSearchText(str) {
+    return String(str || '')
+      .normalize('NFKC')
+      .toLowerCase()
+      .replace(/[\u3041-\u3096]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) + 0x60))
+      .replace(/[\s・：:！!＆&、。,.「」()（）\-]+/g, '');
   }
 
-  function renderMapOriginOptions(state, result, userLabel) {
-    const selectedVal = resolveOriginSelectValue(state, result);
-    const customOpt =
-      selectedVal === 'custom'
-        ? `<option value="custom" selected>📍 ${escapeHtml(userLabel)}</option>`
-        : '';
-    const areaOpts = areaOrder
-      .map((id) => {
-        const val = `area:${id}`;
-        return `<option value="${escapeHtml(val)}" ${selectedVal === val ? 'selected' : ''}>${escapeHtml(areaNames[id] || id)}（エリア中心）</option>`;
-      })
-      .join('');
-    const attrOpts = attractions
-      .map((a) => {
-        const val = `attr:${a.id}`;
-        return `<option value="${escapeHtml(val)}" ${selectedVal === val ? 'selected' : ''}>${escapeHtml(a.name)}</option>`;
-      })
-      .join('');
-    const restOpts = RESTAURANTS.map((r) => {
-      const val = `rest:${r.id}`;
-      return `<option value="${escapeHtml(val)}" ${selectedVal === val ? 'selected' : ''}>🍽 ${escapeHtml(r.name)}</option>`;
-    }).join('');
-    return `
-      ${customOpt}
-      <optgroup label="エリア中心">${areaOpts}</optgroup>
-      <optgroup label="アトラクション付近">${attrOpts}</optgroup>
-      <optgroup label="レストラン付近">${restOpts}</optgroup>
-    `;
+  function buildSearchHaystack(parts) {
+    return parts
+      .filter(Boolean)
+      .map((p) => normalizeSearchText(p))
+      .filter(Boolean)
+      .join(' ');
   }
 
-  function renderMapDestOptions(state, result) {
-    const isLive = Boolean(state.live.active);
-    const selectedVal = selectedMapRestId
-      ? `rest:${selectedMapRestId}`
-      : selectedMapAttrId
-        ? `attr:${selectedMapAttrId}`
-        : '';
-    const attrOpts = attractions
-      .map((a) => {
-        const st = isLive ? state.live.statusOverrides?.[a.id] ?? 'open' : 'open';
-        const wi = getWaitInfo(a, result.startMin, state, true, result.calibration);
-        const stLabel = st === 'open' ? `${wi.effectiveWait}分` : st === 'suspended' ? '休止' : '終了';
-        const val = `attr:${a.id}`;
-        return `<option value="${escapeHtml(val)}" ${selectedVal === val ? 'selected' : ''}>${escapeHtml(a.name)}（${stLabel}）</option>`;
-      })
+  function scoreSearchMatch(query, primaryParts, secondaryParts = []) {
+    const q = normalizeSearchText(query);
+    if (!q) return 0;
+    const normPrimary = primaryParts.map((p) => normalizeSearchText(p)).filter(Boolean);
+    if (normPrimary.some((s) => s.startsWith(q))) return 0;
+    if (normPrimary.some((s) => s.includes(q))) return 1;
+    const normSecondary = secondaryParts.map((p) => normalizeSearchText(p)).filter(Boolean);
+    if (normSecondary.some((s) => s.includes(q))) return 2;
+    return -1;
+  }
+
+  function getAttrSearchKeywords(attr) {
+    const stats = getAttractionStats(attr.id);
+    return [attr.name, ATTRACTION_COORDS[attr.id]?.shortLabel, ...(stats?.aliases || [])].filter(Boolean);
+  }
+
+  function getRestSearchKeywords(rest) {
+    return [rest.name, rest.shortLabel, ...(rest.aliases || [])].filter(Boolean);
+  }
+
+  function closeAllComboMenus(exceptMenuEl = null) {
+    document.querySelectorAll('.combo-menu').forEach((menu) => {
+      if (menu !== exceptMenuEl) {
+        menu.hidden = true;
+      }
+    });
+  }
+
+  function openComboMenu(menuEl, html) {
+    if (!menuEl) return;
+    closeAllComboMenus(menuEl);
+    menuEl.innerHTML = html;
+    menuEl.hidden = false;
+  }
+
+  function renderComboItemsHtml(targetName, items, emptyText) {
+    if (items.length === 0) {
+      return `<div class="combo-empty">${escapeHtml(emptyText)}</div>`;
+    }
+    return items
+      .map(
+        (it) => `
+          <button
+            type="button"
+            class="combo-item"
+            data-combo-target="${escapeHtml(targetName)}"
+            data-combo-value="${escapeHtml(it.value)}"
+            data-combo-label="${escapeHtml(it.label)}"
+          >
+            <span class="combo-item-icon" aria-hidden="true">${it.icon}</span>
+            <span class="combo-item-body">
+              <span class="combo-item-title">${escapeHtml(it.title)}</span>
+              ${it.sub ? `<span class="combo-item-sub">${escapeHtml(it.sub)}</span>` : ''}
+            </span>
+          </button>
+        `
+      )
       .join('');
-    const restOpts = RESTAURANTS.map((r) => {
+  }
+
+  function buildMapOriginCandidates(state, result, rawQuery) {
+    const isLive = Boolean(state?.live?.active);
+    const matches = [];
+    for (const a of attractions) {
+      const wi = getWaitInfo(a, result.startMin, state, true, result.calibration);
+      const areaLabel = areaNames[a.area] || a.area;
+      const score = scoreSearchMatch(rawQuery, getAttrSearchKeywords(a), [areaLabel]);
+      if (score >= 0) {
+        matches.push({
+          score,
+          groupOrder: 1,
+          value: `attr:${a.id}`,
+          label: `${a.name}付近`,
+          icon: '🎢',
+          title: a.name,
+          sub: `${areaLabel} ・ 待ち${wi.effectiveWait}分`,
+        });
+      }
+    }
+    for (const r of RESTAURANTS) {
+      const rwi = getRestaurantWaitInfo(r, result.startMin, state, {
+        orderMode: 'standby',
+        isNearTerm: true,
+        calibration: result.calibration,
+      });
+      const areaLabel = areaNames[r.area] || r.area;
+      const score = scoreSearchMatch(rawQuery, getRestSearchKeywords(r), [areaLabel]);
+      if (score >= 0) {
+        matches.push({
+          score,
+          groupOrder: 2,
+          value: `rest:${r.id}`,
+          label: `${r.name}付近`,
+          icon: '🍽',
+          title: r.name,
+          sub: `${areaLabel} ・ 待ち${rwi.standbyWait}分`,
+        });
+      }
+    }
+    for (const id of areaOrder) {
+      const areaLabel = areaNames[id] || id;
+      const score = scoreSearchMatch(rawQuery, [areaLabel], ['エリア中心']);
+      if (score >= 0) {
+        matches.push({
+          score,
+          groupOrder: 0,
+          value: `area:${id}`,
+          label: `${areaLabel}（エリア中心）`,
+          icon: '🗺',
+          title: `${areaLabel}（エリア中心）`,
+          sub: isLive ? 'エリア中心に移動' : '開始エリアとして設定',
+        });
+      }
+    }
+    matches.sort((a, b) => a.score - b.score || a.groupOrder - b.groupOrder);
+    const list = normalizeSearchText(rawQuery) ? matches : matches.slice(0, 25);
+    return renderComboItemsHtml('map-origin', list, '一致する現在地候補が見つかりません');
+  }
+
+  function buildMapDestCandidates(state, result, rawQuery) {
+    const isLive = Boolean(state?.live?.active);
+    const matches = [];
+    for (const a of attractions) {
+      const st = isLive ? state.live.statusOverrides?.[a.id] ?? 'open' : 'open';
+      const wi = getWaitInfo(a, result.startMin, state, true, result.calibration);
+      const stLabel = st === 'open' ? `待ち${wi.effectiveWait}分` : st === 'suspended' ? '休止' : '案内終了';
+      const areaLabel = areaNames[a.area] || a.area;
+      const score = scoreSearchMatch(rawQuery, getAttrSearchKeywords(a), [areaLabel]);
+      if (score >= 0) {
+        matches.push({
+          score,
+          groupOrder: 0,
+          value: `attr:${a.id}`,
+          label: a.name,
+          icon: '🎢',
+          title: a.name,
+          sub: `${areaLabel} ・ ${stLabel}`,
+        });
+      }
+    }
+    for (const r of RESTAURANTS) {
       const st = isLive ? state.live.restaurantStatusOverrides?.[r.id] ?? 'open' : 'open';
       const wi = getRestaurantWaitInfo(r, result.startMin, state, {
         orderMode: 'standby',
         isNearTerm: true,
         calibration: result.calibration,
       });
-      const stLabel = st === 'open' ? `${wi.standbyWait}分` : '終了';
-      const val = `rest:${r.id}`;
-      return `<option value="${escapeHtml(val)}" ${selectedVal === val ? 'selected' : ''}>🍽 ${escapeHtml(r.name)}（${stLabel}）</option>`;
-    }).join('');
-    return `
-      <optgroup label="アトラクション">${attrOpts}</optgroup>
-      <optgroup label="レストラン">${restOpts}</optgroup>
-    `;
+      const stLabel = st === 'open' ? `待ち${wi.standbyWait}分` : '案内終了';
+      const tags = [r.mobileOrder ? 'MO' : '', r.prioritySeating ? 'PS' : ''].filter(Boolean).join('/');
+      const areaLabel = areaNames[r.area] || r.area;
+      const score = scoreSearchMatch(rawQuery, getRestSearchKeywords(r), [areaLabel, tags]);
+      if (score >= 0) {
+        matches.push({
+          score,
+          groupOrder: 1,
+          value: `rest:${r.id}`,
+          label: r.name,
+          icon: '🍽',
+          title: r.name,
+          sub: `${areaLabel} ・ ${stLabel}${tags ? ` (${tags})` : ''}`,
+        });
+      }
+    }
+    matches.sort((a, b) => a.score - b.score || a.groupOrder - b.groupOrder);
+    return renderComboItemsHtml('map-dest', matches, '一致する施設・お店が見つかりません');
+  }
+
+  function buildSettingsRestCandidates(rawQuery) {
+    const q = normalizeSearchText(rawQuery);
+    const items = [];
+    if (!q) {
+      items.push({
+        score: 0,
+        value: '',
+        label: '',
+        icon: '📝',
+        title: '指定なし（自由入力）',
+        sub: '下の予定名に自由入力します',
+      });
+    }
+    const restMatches = [];
+    for (const r of RESTAURANTS) {
+      const areaLabel = areaNames[r.area] || r.area;
+      const tags = [r.mobileOrder ? 'MO対応' : '', r.prioritySeating ? 'PS対象' : ''].filter(Boolean).join(' / ');
+      const score = scoreSearchMatch(rawQuery, getRestSearchKeywords(r), [areaLabel, tags]);
+      if (score >= 0) {
+        restMatches.push({
+          score,
+          value: r.id,
+          label: r.name,
+          icon: '🍽',
+          title: r.name,
+          sub: `${areaLabel}${tags ? ` ・ ${tags}` : ''}`,
+        });
+      }
+    }
+    restMatches.sort((a, b) => a.score - b.score);
+    return renderComboItemsHtml('ev-rest', [...items, ...restMatches], '一致するレストランが見つかりません');
+  }
+
+  function applyFilteredRows(containerSelector, query) {
+    const container = document.querySelector(containerSelector);
+    if (!container) return;
+    const q = normalizeSearchText(query);
+    let visibleCount = 0;
+    container.querySelectorAll('.attr-row').forEach((row) => {
+      const hay = row.dataset.searchText || '';
+      const hit = !q || hay.includes(q);
+      row.hidden = !hit;
+      if (hit) visibleCount += 1;
+    });
+    container.querySelectorAll('.area-group').forEach((group) => {
+      const anyVisible = Array.from(group.querySelectorAll('.attr-row')).some((row) => !row.hidden);
+      group.hidden = !anyVisible;
+    });
+    let emptyEl = container.querySelector('.search-empty-msg');
+    if (visibleCount === 0 && q) {
+      if (!emptyEl) {
+        emptyEl = document.createElement('p');
+        emptyEl.className = 'muted search-empty-msg';
+        emptyEl.textContent = '一致する候補が見つかりません。';
+        container.appendChild(emptyEl);
+      }
+      emptyEl.hidden = false;
+    } else if (emptyEl) {
+      emptyEl.hidden = true;
+    }
+  }
+
+  function applySettingsAttrFilter() {
+    applyFilteredRows('#settings-attr-list', settingsAttrQuery);
+  }
+
+  function applyLiveAttrFilter() {
+    applyFilteredRows('#live-attr-list', liveAttrQuery);
+  }
+
+  function applyLiveRestFilter() {
+    applyFilteredRows('#live-rest-list', liveRestQuery);
+  }
+
+  function applyMapOriginValue(val) {
+    mapTapMode = 'dest';
+    if (val.startsWith('area:')) {
+      const areaId = val.slice(5);
+      actions.setCurrentArea(areaId);
+      showToast(`現在地を${areaNames[areaId] || areaId}に設定しました`);
+    } else if (val.startsWith('attr:')) {
+      const attrId = val.slice(5);
+      const coord = ATTRACTION_COORDS[attrId];
+      const attr = attractionsById.get(attrId);
+      if (coord && attr) {
+        const xy = latLngToMapXY(coord.lat, coord.lng);
+        actions.setCurrentMapPosition({
+          lat: coord.lat,
+          lng: coord.lng,
+          x: xy.x,
+          y: xy.y,
+          areaId: attr.area,
+          source: 'pin',
+          label: `${attr.name}付近`,
+          accuracyM: null,
+        });
+        showToast(`現在地を${attr.name}付近に設定しました`);
+      }
+    } else if (val.startsWith('rest:')) {
+      const restId = val.slice(5);
+      const rest = getRestaurantById(restId);
+      if (rest) {
+        actions.moveToRestaurant(restId);
+        showToast(`現在地を${rest.name}付近に設定しました`);
+      }
+    }
+  }
+
+  function applyMapDestValue(val) {
+    if (val.startsWith('attr:')) {
+      selectedMapAttrId = val.slice(5);
+      selectedMapRestId = null;
+      mapRouteMode = 'selected';
+      renderMap(lastState, lastResult);
+    } else if (val.startsWith('rest:')) {
+      selectedMapRestId = val.slice(5);
+      selectedMapAttrId = null;
+      mapRouteMode = 'selected';
+      renderMap(lastState, lastResult);
+    }
+  }
+
+  function applySettingsRestSelection(restId) {
+    const rest = restId ? getRestaurantById(restId) : null;
+    if (!rest) return;
+    const titleEl = document.getElementById('ev-title');
+    const areaEl = document.getElementById('ev-area');
+    const catEl = document.getElementById('ev-category');
+    const modeEl = document.getElementById('ev-order-mode');
+    if (titleEl) {
+      const prevRest = RESTAURANTS.some((r) => r.name === titleEl.value.trim());
+      if (!titleEl.value.trim() || prevRest) {
+        titleEl.value = rest.name;
+      }
+    }
+    if (areaEl) areaEl.value = rest.area;
+    if (catEl) catEl.value = 'restaurant';
+    if (modeEl) {
+      modeEl.value = rest.mobileOrder
+        ? 'mobile_order'
+        : rest.prioritySeating
+          ? 'priority_seating'
+          : 'standby';
+    }
   }
 
   function findNearestVisibleMapTarget(svgX, svgY, maxDist = 34) {
@@ -1821,23 +2088,47 @@ export function createUI({ attractionsData, distancesData, actions }) {
       `;
     }
 
+    const selectedDestLabel = selectedRest ? selectedRest.name : selectedAttr ? selectedAttr.name : '';
+
     els.panels.map.innerHTML = `
       <div class="card map-toolbar">
         <div class="map-route-picker">
           <div class="map-route-row">
             <span class="map-route-tag is-origin">📍 現在地</span>
-            <select id="map-origin-select" class="select map-quick-select" aria-label="現在地を選択">
-              ${renderMapOriginOptions(state, result, userLabel)}
-            </select>
+            <div class="combo-wrap">
+              <input
+                type="search"
+                id="map-origin-input"
+                class="input combo-input"
+                value="${escapeHtml(userLabel)}"
+                data-selected-label="${escapeHtml(userLabel)}"
+                placeholder="現在地を入力（例：ソアリン・ザンビ）"
+                autocomplete="off"
+                aria-label="現在地を名前で検索"
+              />
+              <button type="button" class="combo-clear-btn" data-action="clear-combo" data-input-id="map-origin-input" aria-label="現在地検索をクリア">✕</button>
+              <div class="combo-menu" id="map-origin-menu" hidden></div>
+            </div>
             <button type="button" class="btn btn-sm btn-primary map-gps-btn" data-action="request-gps">
               📍 GPS
             </button>
           </div>
           <div class="map-route-row">
             <span class="map-route-tag is-dest">🎯 行先</span>
-            <select id="map-dest-select" class="select map-quick-select" aria-label="行先を選択">
-              ${renderMapDestOptions(state, result)}
-            </select>
+            <div class="combo-wrap">
+              <input
+                type="search"
+                id="map-dest-input"
+                class="input combo-input"
+                value="${escapeHtml(selectedDestLabel)}"
+                data-selected-label="${escapeHtml(selectedDestLabel)}"
+                placeholder="行先を入力（例：アナ雪・アレンデール）"
+                autocomplete="off"
+                aria-label="行先を名前で検索"
+              />
+              <button type="button" class="combo-clear-btn" data-action="clear-combo" data-input-id="map-dest-input" aria-label="行先検索をクリア">✕</button>
+              <div class="combo-menu" id="map-dest-menu" hidden></div>
+            </div>
             <button type="button" class="btn btn-sm btn-secondary map-mode-pill" data-action="toggle-map-route-mode">
               ${mapRouteMode === 'timeline' ? '選択ルート' : '全体ルート'}
             </button>
@@ -1967,7 +2258,7 @@ export function createUI({ attractionsData, distancesData, actions }) {
                 const p = priorities[attr.id] ?? 'want';
                 const stats = getAttractionStats(attr.id);
                 return `
-                  <div class="attr-row">
+                  <div class="attr-row" data-search-text="${escapeHtml(buildSearchHaystack([...getAttrSearchKeywords(attr), areaNames[areaId]]))}">
                     <div class="attr-row-head">
                       <div>
                         <div class="attr-row-name">${escapeHtml(attr.name)}</div>
@@ -2149,7 +2440,19 @@ export function createUI({ attractionsData, distancesData, actions }) {
           <button type="button" class="btn btn-sm btn-secondary" data-action="preset-all-skip">すべて不要にして選び直す</button>
           <button type="button" class="btn btn-sm btn-secondary" data-action="preset-all-want">すべて行けたら行く</button>
         </div>
-        ${groupedByArea}
+        <div class="search-filter-wrap">
+          <input
+            type="search"
+            id="settings-attr-search"
+            class="input combo-input"
+            value="${escapeHtml(settingsAttrQuery)}"
+            placeholder="🔍 アトラクション名で絞り込み（例：アナ雪・タワテラ）"
+            autocomplete="off"
+            aria-label="アトラクション名で絞り込み"
+          />
+          <button type="button" class="combo-clear-btn" data-action="clear-search-filter" data-target="settings-attr" aria-label="検索をクリア">✕</button>
+        </div>
+        <div id="settings-attr-list">${groupedByArea}</div>
       </div>
 
       <div class="card">
@@ -2159,10 +2462,20 @@ export function createUI({ attractionsData, distancesData, actions }) {
         </div>
         <form id="form-add-fixed-event">
           <div class="field">
-            <label class="field-label" for="ev-restaurant">レストラン選択（任意・選択するとエリア/所要を自動補完）</label>
-            <select id="ev-restaurant" class="select">
-              ${renderRestaurantOptions()}
-            </select>
+            <label class="field-label" for="ev-restaurant-input">レストラン選択（任意・名前入力で選択／エリア等自動補完）</label>
+            <input type="hidden" id="ev-restaurant" value="" />
+            <div class="combo-wrap">
+              <input
+                type="search"
+                id="ev-restaurant-input"
+                class="input combo-input"
+                placeholder="お店の名前を入力して選択（例：アレンデール・ザンビ・カスバ）"
+                autocomplete="off"
+                data-selected-label=""
+              />
+              <button type="button" class="combo-clear-btn" data-action="clear-combo" data-input-id="ev-restaurant-input" aria-label="レストラン選択をクリア">✕</button>
+              <div class="combo-menu" id="ev-restaurant-menu" hidden></div>
+            </div>
           </div>
           <div class="field">
             <label class="field-label" for="ev-title">予定名</label>
@@ -2215,6 +2528,7 @@ export function createUI({ attractionsData, distancesData, actions }) {
         </div>
       </div>
     `;
+    applySettingsAttrFilter();
   }
 
   // Event Delegation: Recommend Panel
@@ -2434,14 +2748,52 @@ export function createUI({ attractionsData, distancesData, actions }) {
 
   // Event Delegation: Map Panel
   els.panels.map.addEventListener('click', (e) => {
+    const comboItem = e.target.closest('.combo-item');
+    if (comboItem) {
+      const target = comboItem.dataset.comboTarget;
+      const val = comboItem.dataset.comboValue ?? '';
+      const label = comboItem.dataset.comboLabel ?? '';
+      closeAllComboMenus();
+      if (target === 'map-origin') {
+        const inp = document.getElementById('map-origin-input');
+        if (inp) {
+          inp.value = label;
+          inp.dataset.selectedLabel = label;
+        }
+        applyMapOriginValue(val);
+      } else if (target === 'map-dest') {
+        const inp = document.getElementById('map-dest-input');
+        if (inp) {
+          inp.value = label;
+          inp.dataset.selectedLabel = label;
+        }
+        applyMapDestValue(val);
+      }
+      return;
+    }
+
     if (suppressNextMapClick) {
       suppressNextMapClick = false;
       return;
     }
     const actionEl = e.target.closest('[data-action]');
     if (actionEl) {
-      const { action, attrId, restId, mode, tapMode } = actionEl.dataset;
+      const { action, attrId, restId, mode, tapMode, inputId } = actionEl.dataset;
       const fromSvg = Boolean(actionEl.closest('#park-svg'));
+
+      if (action === 'clear-combo' && inputId) {
+        const inp = document.getElementById(inputId);
+        if (inp) {
+          inp.value = '';
+          inp.focus();
+          if (inputId === 'map-origin-input') {
+            openComboMenu(document.getElementById('map-origin-menu'), buildMapOriginCandidates(lastState, lastResult, ''));
+          } else if (inputId === 'map-dest-input') {
+            openComboMenu(document.getElementById('map-dest-menu'), buildMapDestCandidates(lastState, lastResult, ''));
+          }
+        }
+        return;
+      }
 
       if (action === 'set-map-tap-mode' && tapMode) {
         mapTapMode = tapMode;
@@ -2681,54 +3033,51 @@ export function createUI({ attractionsData, distancesData, actions }) {
     }
   });
 
-  els.panels.map.addEventListener('change', (e) => {
+  els.panels.map.addEventListener('focusin', (e) => {
     const t = e.target;
-    if (t.id === 'map-origin-select') {
-      const val = t.value;
-      mapTapMode = 'dest';
-      if (val.startsWith('area:')) {
-        const areaId = val.slice(5);
-        actions.setCurrentArea(areaId);
-        showToast(`現在地を${areaNames[areaId] || areaId}に設定しました`);
-      } else if (val.startsWith('attr:')) {
-        const attrId = val.slice(5);
-        const coord = ATTRACTION_COORDS[attrId];
-        const attr = attractionsById.get(attrId);
-        if (coord && attr) {
-          const xy = latLngToMapXY(coord.lat, coord.lng);
-          actions.setCurrentMapPosition({
-            lat: coord.lat,
-            lng: coord.lng,
-            x: xy.x,
-            y: xy.y,
-            areaId: attr.area,
-            source: 'pin',
-            label: `${attr.name}付近`,
-            accuracyM: null,
-          });
-          showToast(`現在地を${attr.name}付近に設定しました`);
-        }
-      } else if (val.startsWith('rest:')) {
-        const restId = val.slice(5);
-        const rest = getRestaurantById(restId);
-        if (rest) {
-          actions.moveToRestaurant(restId);
-          showToast(`現在地を${rest.name}付近に設定しました`);
-        }
+    if (t.id === 'map-origin-input') {
+      const q = t.value === (t.dataset.selectedLabel || '') ? '' : t.value;
+      openComboMenu(document.getElementById('map-origin-menu'), buildMapOriginCandidates(lastState, lastResult, q));
+      setTimeout(() => {
+        try {
+          t.select();
+        } catch (_) {}
+      }, 0);
+    } else if (t.id === 'map-dest-input') {
+      const q = t.value === (t.dataset.selectedLabel || '') ? '' : t.value;
+      openComboMenu(document.getElementById('map-dest-menu'), buildMapDestCandidates(lastState, lastResult, q));
+      setTimeout(() => {
+        try {
+          t.select();
+        } catch (_) {}
+      }, 0);
+    }
+  });
+
+  els.panels.map.addEventListener('input', (e) => {
+    const t = e.target;
+    if (t.id === 'map-origin-input') {
+      openComboMenu(document.getElementById('map-origin-menu'), buildMapOriginCandidates(lastState, lastResult, t.value));
+    } else if (t.id === 'map-dest-input') {
+      openComboMenu(document.getElementById('map-dest-menu'), buildMapDestCandidates(lastState, lastResult, t.value));
+    }
+  });
+
+  els.panels.map.addEventListener('keydown', (e) => {
+    const t = e.target;
+    if (t.id !== 'map-origin-input' && t.id !== 'map-dest-input') return;
+    const menuId = t.id === 'map-origin-input' ? 'map-origin-menu' : 'map-dest-menu';
+    const menu = document.getElementById(menuId);
+    if (e.key === 'Enter' && menu && !menu.hidden) {
+      const firstItem = menu.querySelector('.combo-item');
+      if (firstItem) {
+        e.preventDefault();
+        firstItem.click();
       }
-    } else if (t.id === 'map-dest-select') {
-      const val = t.value;
-      if (val.startsWith('attr:')) {
-        selectedMapAttrId = val.slice(5);
-        selectedMapRestId = null;
-        mapRouteMode = 'selected';
-        renderMap(lastState, lastResult);
-      } else if (val.startsWith('rest:')) {
-        selectedMapRestId = val.slice(5);
-        selectedMapAttrId = null;
-        mapRouteMode = 'selected';
-        renderMap(lastState, lastResult);
-      }
+    } else if (e.key === 'Escape') {
+      closeAllComboMenus();
+      t.value = t.dataset.selectedLabel || '';
+      t.blur();
     }
   });
 
@@ -2786,6 +3135,25 @@ export function createUI({ attractionsData, distancesData, actions }) {
       } else {
         showToast(res.error || '取り込みに失敗しました');
       }
+    } else if (action === 'clear-search-filter') {
+      const tgt = btn.dataset.target;
+      if (tgt === 'live-attr') {
+        liveAttrQuery = '';
+        const inp = document.getElementById('live-attr-search');
+        if (inp) {
+          inp.value = '';
+          inp.focus();
+        }
+        applyLiveAttrFilter();
+      } else if (tgt === 'live-rest') {
+        liveRestQuery = '';
+        const inp = document.getElementById('live-rest-search');
+        if (inp) {
+          inp.value = '';
+          inp.focus();
+        }
+        applyLiveRestFilter();
+      }
     } else if (action === 'clear-wait-overrides') {
       actions.clearWaitOverrides();
       showToast('待ち時間・DPA状況の上書きをクリアしました');
@@ -2820,6 +3188,12 @@ export function createUI({ attractionsData, distancesData, actions }) {
   els.panels.live.addEventListener('input', (e) => {
     if (e.target.id === 'bulk-wait-json') {
       bulkImportDraft = e.target.value;
+    } else if (e.target.id === 'live-attr-search') {
+      liveAttrQuery = e.target.value;
+      applyLiveAttrFilter();
+    } else if (e.target.id === 'live-rest-search') {
+      liveRestQuery = e.target.value;
+      applyLiveRestFilter();
     }
   });
 
@@ -2838,9 +3212,48 @@ export function createUI({ attractionsData, distancesData, actions }) {
 
   // Event Delegation: Settings Panel
   els.panels.settings.addEventListener('click', (e) => {
+    const comboItem = e.target.closest('.combo-item');
+    if (comboItem && comboItem.dataset.comboTarget === 'ev-rest') {
+      const restId = comboItem.dataset.comboValue ?? '';
+      const label = comboItem.dataset.comboLabel ?? '';
+      const hiddenEl = document.getElementById('ev-restaurant');
+      const inp = document.getElementById('ev-restaurant-input');
+      if (hiddenEl) hiddenEl.value = restId;
+      if (inp) {
+        inp.value = label;
+        inp.dataset.selectedLabel = label;
+      }
+      closeAllComboMenus();
+      applySettingsRestSelection(restId);
+      return;
+    }
+
     const btn = e.target.closest('[data-action]');
     if (!btn) return;
-    const { action, attrId, priority, mult, weather, eventId } = btn.dataset;
+    const { action, attrId, priority, mult, weather, eventId, inputId } = btn.dataset;
+
+    if (action === 'clear-combo' && inputId === 'ev-restaurant-input') {
+      const hiddenEl = document.getElementById('ev-restaurant');
+      const inp = document.getElementById('ev-restaurant-input');
+      if (hiddenEl) hiddenEl.value = '';
+      if (inp) {
+        inp.value = '';
+        inp.dataset.selectedLabel = '';
+        inp.focus();
+      }
+      openComboMenu(document.getElementById('ev-restaurant-menu'), buildSettingsRestCandidates(''));
+      return;
+    }
+    if (action === 'clear-search-filter' && btn.dataset.target === 'settings-attr') {
+      settingsAttrQuery = '';
+      const inp = document.getElementById('settings-attr-search');
+      if (inp) {
+        inp.value = '';
+        inp.focus();
+      }
+      applySettingsAttrFilter();
+      return;
+    }
 
     if (action === 'set-crowd' && mult) {
       actions.setCrowdMultiplier(Number(mult));
@@ -2902,29 +3315,61 @@ export function createUI({ attractionsData, distancesData, actions }) {
     else if (t.id === 'set-dpa-max-count') actions.updateSetting('dpaMaxCount', Math.max(0, Number(t.value || 0)));
     else if (t.id === 'set-single-rider') actions.toggleSingleRider(t.checked);
     else if (t.id === 'set-skip-night-show') actions.toggleSkipNightShow(t.checked);
-    else if (t.id === 'ev-restaurant') {
-      const rest = t.value ? getRestaurantById(t.value) : null;
-      if (rest) {
-        const titleEl = document.getElementById('ev-title');
-        const areaEl = document.getElementById('ev-area');
-        const catEl = document.getElementById('ev-category');
-        const modeEl = document.getElementById('ev-order-mode');
-        if (titleEl) {
-          const prevRest = RESTAURANTS.some((r) => r.name === titleEl.value.trim());
-          if (!titleEl.value.trim() || prevRest) {
-            titleEl.value = rest.name;
-          }
-        }
-        if (areaEl) areaEl.value = rest.area;
-        if (catEl) catEl.value = 'restaurant';
-        if (modeEl) {
-          modeEl.value = rest.mobileOrder
-            ? 'mobile_order'
-            : rest.prioritySeating
-              ? 'priority_seating'
-              : 'standby';
-        }
+  });
+
+  els.panels.settings.addEventListener('focusin', (e) => {
+    const t = e.target;
+    if (t.id === 'ev-restaurant-input') {
+      const q = t.value === (t.dataset.selectedLabel || '') ? '' : t.value;
+      openComboMenu(document.getElementById('ev-restaurant-menu'), buildSettingsRestCandidates(q));
+      setTimeout(() => {
+        try {
+          t.select();
+        } catch (_) {}
+      }, 0);
+    }
+  });
+
+  els.panels.settings.addEventListener('input', (e) => {
+    const t = e.target;
+    if (t.id === 'settings-attr-search') {
+      settingsAttrQuery = t.value;
+      applySettingsAttrFilter();
+    } else if (t.id === 'ev-restaurant-input') {
+      const hiddenEl = document.getElementById('ev-restaurant');
+      if (hiddenEl && t.value !== (t.dataset.selectedLabel || '')) {
+        hiddenEl.value = '';
       }
+      openComboMenu(document.getElementById('ev-restaurant-menu'), buildSettingsRestCandidates(t.value));
+    }
+  });
+
+  els.panels.settings.addEventListener('keydown', (e) => {
+    const t = e.target;
+    if (t.id !== 'ev-restaurant-input') return;
+    const menu = document.getElementById('ev-restaurant-menu');
+    if (e.key === 'Enter' && menu && !menu.hidden) {
+      const firstItem = menu.querySelector('.combo-item');
+      if (firstItem) {
+        e.preventDefault();
+        firstItem.click();
+      }
+    } else if (e.key === 'Escape') {
+      closeAllComboMenus();
+      t.value = t.dataset.selectedLabel || '';
+      t.blur();
+    }
+  });
+
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('.combo-wrap')) {
+      closeAllComboMenus();
+      ['map-origin-input', 'map-dest-input', 'ev-restaurant-input'].forEach((id) => {
+        const inp = document.getElementById(id);
+        if (inp && document.activeElement !== inp) {
+          inp.value = inp.dataset.selectedLabel || '';
+        }
+      });
     }
   });
 
@@ -2964,6 +3409,8 @@ export function createUI({ attractionsData, distancesData, actions }) {
     renderTimeline(state, result);
     if (!preserveLiveDom) {
       renderLive(state, result);
+      applyLiveAttrFilter();
+      applyLiveRestFilter();
     } else {
       const liveToggle = document.getElementById('live-active-toggle');
       if (liveToggle) liveToggle.checked = Boolean(state.live.active);
