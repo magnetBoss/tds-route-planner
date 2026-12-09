@@ -1212,6 +1212,7 @@ textarea {
   min-height: 380px;
   max-height: 68dvh;
   overflow: auto;
+  overscroll-behavior: contain;
   border-radius: 10px;
   background: #bae6fd;
   border: 1px solid #93c5fd;

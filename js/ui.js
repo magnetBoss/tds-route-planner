@@ -103,6 +103,8 @@ export function createUI({ attractionsData, distancesData, actions }) {
   let mapTapMode = 'dest'; // 'dest' | 'origin'
   let selectedMapAttrId = null;
   let selectedMapRestId = null;
+  const MIN_MAP_ZOOM = 1.0;
+  const MAX_MAP_ZOOM = 3.0;
   let mapZoom = 1.0;
   let showAllMapLabels = false;
   let showMapRestaurants = true;
@@ -110,6 +112,8 @@ export function createUI({ attractionsData, distancesData, actions }) {
   let lastState = null;
   let lastResult = null;
   let dragPan = null;
+  let pinchState = null;
+  let pinchSuppressTimer = null;
   let suppressNextMapClick = false;
   let toastTimer = null;
   let pendingDialogConfirm = null;
@@ -1152,6 +1156,37 @@ export function createUI({ attractionsData, distancesData, actions }) {
     vp.scrollTo({ left: targetLeft, top: targetTop, behavior: 'smooth' });
   }
 
+  function updateMapZoomBadge() {
+    const resetBtn = els.panels.map.querySelector('[data-action="map-zoom-reset"]');
+    if (resetBtn) {
+      resetBtn.textContent = mapZoom <= 1.02 ? '1x' : `${mapZoom.toFixed(1)}x`;
+    }
+  }
+
+  function applyMapZoomInPlace(nextZoom, anchorViewX = null, anchorViewY = null) {
+    const clamped = Math.max(MIN_MAP_ZOOM, Math.min(MAX_MAP_ZOOM, Number(nextZoom)));
+    const vp = document.getElementById('map-viewport');
+    const svg = document.getElementById('park-svg');
+    if (!vp || !svg || !svg.clientWidth || !svg.clientHeight) {
+      mapZoom = clamped;
+      return;
+    }
+
+    const ax = anchorViewX === null ? vp.clientWidth / 2 : anchorViewX;
+    const ay = anchorViewY === null ? vp.clientHeight / 2 : anchorViewY;
+    const ratioX = (vp.scrollLeft + ax) / svg.clientWidth;
+    const ratioY = (vp.scrollTop + ay) / svg.clientHeight;
+
+    mapZoom = clamped;
+    svg.style.width = `${(mapZoom * 100).toFixed(1)}%`;
+
+    const newW = svg.clientWidth;
+    const newH = svg.clientHeight;
+    vp.scrollLeft = Math.max(0, ratioX * newW - ax);
+    vp.scrollTop = Math.max(0, ratioY * newH - ay);
+    updateMapZoomBadge();
+  }
+
   function resolveOriginSelectValue(state, result) {
     const isLive = Boolean(state.live.active);
     const activePos = isLive && state.live.currentPos ? state.live.currentPos : null;
@@ -1526,7 +1561,7 @@ export function createUI({ attractionsData, distancesData, actions }) {
         id="park-svg"
         class="park-svg"
         viewBox="0 0 ${VIEWBOX.width} ${VIEWBOX.height}"
-        style="width: ${Math.round(mapZoom * 100)}%;"
+        style="width: ${(mapZoom * 100).toFixed(1)}%;"
         role="img"
         aria-label="東京ディズニーシー園内マップ"
       >
@@ -1855,7 +1890,7 @@ export function createUI({ attractionsData, distancesData, actions }) {
             <button type="button" class="map-zoom-btn" data-action="map-center-user" aria-label="現在地を中心に表示">🎯</button>
             <button type="button" class="map-zoom-btn" data-action="map-zoom-in" aria-label="拡大">＋</button>
             <button type="button" class="map-zoom-btn" data-action="map-zoom-out" aria-label="縮小">－</button>
-            <button type="button" class="map-zoom-btn" data-action="map-zoom-reset" aria-label="標準倍率">1x</button>
+            <button type="button" class="map-zoom-btn" data-action="map-zoom-reset" aria-label="標準倍率">${mapZoom <= 1.02 ? '1x' : `${mapZoom.toFixed(1)}x`}</button>
           </div>
         </div>
         <div class="map-legend">
@@ -2239,8 +2274,38 @@ export function createUI({ attractionsData, distancesData, actions }) {
     }
   });
 
-  // Drag-to-pan & Tap-guard for Map Viewport
+  // Drag-to-pan, Pinch-to-zoom & Tap-guard for Map Viewport
+  function markPinchClickGuard() {
+    suppressNextMapClick = true;
+    if (pinchSuppressTimer) clearTimeout(pinchSuppressTimer);
+    pinchSuppressTimer = setTimeout(() => {
+      suppressNextMapClick = false;
+      pinchSuppressTimer = null;
+    }, 260);
+  }
+
+  function startPinch(e, vp) {
+    if (!e.touches || e.touches.length < 2) return;
+    const t0 = e.touches[0];
+    const t1 = e.touches[1];
+    const svg = document.getElementById('park-svg');
+    const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+    if (dist < 10 || !svg || !svg.clientWidth || !svg.clientHeight) return;
+    const rect = vp.getBoundingClientRect();
+    const midX = (t0.clientX + t1.clientX) / 2 - rect.left;
+    const midY = (t0.clientY + t1.clientY) / 2 - rect.top;
+    pinchState = {
+      startDist: dist,
+      startZoom: mapZoom,
+      contentRatioX: (vp.scrollLeft + midX) / svg.clientWidth,
+      contentRatioY: (vp.scrollTop + midY) / svg.clientHeight,
+    };
+    dragPan = null;
+    markPinchClickGuard();
+  }
+
   els.panels.map.addEventListener('pointerdown', (e) => {
+    if (pinchState) return;
     const vp = e.target.closest('#map-viewport');
     if (!vp) return;
     if (e.target.closest('button, select, input, a')) return;
@@ -2258,6 +2323,10 @@ export function createUI({ attractionsData, distancesData, actions }) {
   });
 
   els.panels.map.addEventListener('pointermove', (e) => {
+    if (pinchState) {
+      dragPan = null;
+      return;
+    }
     if (!dragPan || dragPan.pointerId !== e.pointerId) return;
     const dx = e.clientX - dragPan.startX;
     const dy = e.clientY - dragPan.startY;
@@ -2284,6 +2353,84 @@ export function createUI({ attractionsData, distancesData, actions }) {
   };
   els.panels.map.addEventListener('pointerup', endDragPan);
   els.panels.map.addEventListener('pointercancel', endDragPan);
+
+  els.panels.map.addEventListener(
+    'touchstart',
+    (e) => {
+      if (e.touches.length === 2) {
+        const vp = e.target.closest('#map-viewport') || document.getElementById('map-viewport');
+        if (!vp) return;
+        e.preventDefault();
+        startPinch(e, vp);
+      }
+    },
+    { passive: false }
+  );
+
+  els.panels.map.addEventListener(
+    'touchmove',
+    (e) => {
+      if (e.touches.length !== 2) return;
+      const vp = e.target.closest('#map-viewport') || document.getElementById('map-viewport');
+      if (!vp) return;
+      e.preventDefault();
+      if (!pinchState) {
+        startPinch(e, vp);
+        return;
+      }
+      const t0 = e.touches[0];
+      const t1 = e.touches[1];
+      const svg = document.getElementById('park-svg');
+      if (!svg) return;
+      const curDist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+      const rect = vp.getBoundingClientRect();
+      const curMidX = (t0.clientX + t1.clientX) / 2 - rect.left;
+      const curMidY = (t0.clientY + t1.clientY) / 2 - rect.top;
+      const nextZoom = Math.max(
+        MIN_MAP_ZOOM,
+        Math.min(MAX_MAP_ZOOM, Number((pinchState.startZoom * (curDist / pinchState.startDist)).toFixed(3)))
+      );
+      mapZoom = nextZoom;
+      svg.style.width = `${(mapZoom * 100).toFixed(1)}%`;
+      vp.scrollLeft = Math.max(0, pinchState.contentRatioX * svg.clientWidth - curMidX);
+      vp.scrollTop = Math.max(0, pinchState.contentRatioY * svg.clientHeight - curMidY);
+      updateMapZoomBadge();
+      markPinchClickGuard();
+    },
+    { passive: false }
+  );
+
+  const endPinch = (e) => {
+    if (pinchState && (!e.touches || e.touches.length < 2)) {
+      pinchState = null;
+      dragPan = null;
+      markPinchClickGuard();
+    }
+  };
+  els.panels.map.addEventListener('touchend', endPinch);
+  els.panels.map.addEventListener('touchcancel', endPinch);
+
+  const preventSafariMapGesture = (e) => {
+    if (e.target.closest('#map-viewport')) {
+      e.preventDefault();
+    }
+  };
+  els.panels.map.addEventListener('gesturestart', preventSafariMapGesture, { passive: false });
+  els.panels.map.addEventListener('gesturechange', preventSafariMapGesture, { passive: false });
+
+  els.panels.map.addEventListener(
+    'wheel',
+    (e) => {
+      if (!e.ctrlKey) return;
+      const vp = e.target.closest('#map-viewport');
+      if (!vp) return;
+      e.preventDefault();
+      const rect = vp.getBoundingClientRect();
+      const factor = Math.exp(-e.deltaY * 0.004);
+      applyMapZoomInPlace(mapZoom * factor, e.clientX - rect.left, e.clientY - rect.top);
+    },
+    { passive: false }
+  );
 
   // Event Delegation: Map Panel
   els.panels.map.addEventListener('click', (e) => {
@@ -2375,36 +2522,20 @@ export function createUI({ attractionsData, distancesData, actions }) {
         return;
       }
       if (action === 'map-zoom-in') {
-        const vp = document.getElementById('map-viewport');
-        const cxRatio = vp && vp.scrollWidth ? (vp.scrollLeft + vp.clientWidth / 2) / vp.scrollWidth : 0.5;
-        const cyRatio = vp && vp.scrollHeight ? (vp.scrollTop + vp.clientHeight / 2) / vp.scrollHeight : 0.5;
-        mapZoom = Math.min(2.2, Number((mapZoom + 0.4).toFixed(2)));
-        renderMap(lastState, lastResult);
-        requestAnimationFrame(() => {
-          const nvp = document.getElementById('map-viewport');
-          if (!nvp) return;
-          nvp.scrollLeft = Math.max(0, cxRatio * nvp.scrollWidth - nvp.clientWidth / 2);
-          nvp.scrollTop = Math.max(0, cyRatio * nvp.scrollHeight - nvp.clientHeight / 2);
-        });
+        applyMapZoomInPlace(Number((mapZoom + 0.4).toFixed(2)));
         return;
       }
       if (action === 'map-zoom-out') {
-        const vp = document.getElementById('map-viewport');
-        const cxRatio = vp && vp.scrollWidth ? (vp.scrollLeft + vp.clientWidth / 2) / vp.scrollWidth : 0.5;
-        const cyRatio = vp && vp.scrollHeight ? (vp.scrollTop + vp.clientHeight / 2) / vp.scrollHeight : 0.5;
-        mapZoom = Math.max(1.0, Number((mapZoom - 0.4).toFixed(2)));
-        renderMap(lastState, lastResult);
-        requestAnimationFrame(() => {
-          const nvp = document.getElementById('map-viewport');
-          if (!nvp) return;
-          nvp.scrollLeft = Math.max(0, cxRatio * nvp.scrollWidth - nvp.clientWidth / 2);
-          nvp.scrollTop = Math.max(0, cyRatio * nvp.scrollHeight - nvp.clientHeight / 2);
-        });
+        applyMapZoomInPlace(Number((mapZoom - 0.4).toFixed(2)));
         return;
       }
       if (action === 'map-zoom-reset') {
-        mapZoom = 1.0;
-        renderMap(lastState, lastResult);
+        applyMapZoomInPlace(MIN_MAP_ZOOM);
+        const vp = document.getElementById('map-viewport');
+        if (vp) {
+          vp.scrollLeft = 0;
+          vp.scrollTop = 0;
+        }
         return;
       }
       if (action === 'clear-map-pin') {
