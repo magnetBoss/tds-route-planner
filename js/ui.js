@@ -438,6 +438,72 @@ export function createUI({ attractionsData, distancesData, actions }) {
       `;
     }
 
+    let planNextHtml = '';
+    if (result.planStatus?.planMode === 'planned' && result.planStatus.remainingPlanned.length > 0) {
+      const rem = result.planStatus.remainingPlanned;
+      const swap = result.planStatus.swapSuggestion;
+      const swapHtml = swap
+        ? `
+          <div class="plan-swap-box">
+            <div style="font-weight:700; font-size:0.84rem; color:#9a3412;">🔄 混雑・距離による入替おすすめ</div>
+            <div class="muted" style="margin:3px 0 6px; color:#7c2d12;">${escapeHtml(swap.reason)}</div>
+            <button type="button" class="btn btn-sm btn-teal" data-action="promote-to-plan" data-attr-id="${escapeHtml(swap.recommended.attr.id)}">
+              🔄 「${escapeHtml(swap.recommended.attr.name)}」を次へ入替
+            </button>
+          </div>
+        `
+        : '';
+
+      const upcomingHtml = rem
+        .slice(0, 3)
+        .map((item) => {
+          const stBadge = item.isDpaReserved
+            ? '<span class="badge badge-dpa">⚡DPA確保</span>'
+            : item.status === 'suspended'
+              ? '<span class="badge badge-suspended">⚠シス調</span>'
+              : item.status === 'closed'
+                ? '<span class="badge badge-closed">案内終了</span>'
+                : `<span class="badge badge-want">待ち ${item.waitInfo.effectiveWait}分</span>`;
+          return `
+            <div class="list-item" style="background:#ffffff;">
+              <div class="list-item-main">
+                <div class="list-item-title">
+                  <span class="badge badge-plan">#${item.planOrderIndex}</span>
+                  ${escapeHtml(item.attr.name)}
+                </div>
+                <div class="list-item-sub">
+                  徒歩${item.travel.walkMin}分 ・ ${stBadge}
+                </div>
+              </div>
+              ${
+                isLive
+                  ? `<button type="button" class="btn btn-sm btn-success" data-action="complete-here" data-attr-id="${escapeHtml(item.attr.id)}">体験済</button>`
+                  : ''
+              }
+              ${
+                rem.length > 1
+                  ? `<button type="button" class="btn btn-sm btn-secondary" data-action="plan-defer-attr" data-attr-id="${escapeHtml(item.attr.id)}">後回し</button>`
+                  : ''
+              }
+            </div>
+          `;
+        })
+        .join('');
+
+      planNextHtml = `
+        <div class="card plan-next-card">
+          <div class="section-heading" style="margin-top:0;">
+            <span>📋 あなたの計画（次の予定）</span>
+            <button type="button" class="btn btn-sm btn-secondary" data-action="go-timeline-plan">順番を編集</button>
+          </div>
+          ${swapHtml}
+          <div class="nearby-list" style="margin-top:6px;">
+            ${upcomingHtml}
+          </div>
+        </div>
+      `;
+    }
+
     let cardsHtml = '';
     if (s.selectedCount > 0 && result.top3.length === 0) {
       cardsHtml = `
@@ -471,6 +537,7 @@ export function createUI({ attractionsData, distancesData, actions }) {
                 <span class="badge ${item.priority === 'must' ? 'badge-must' : 'badge-want'}">
                   ${item.priority === 'must' ? '必須' : '行けたら'}
                 </span>
+                ${item.planOrderIndex ? `<span class="badge badge-plan">計画 #${item.planOrderIndex}</span>` : ''}
               </div>
 
               <div class="rec-metrics">
@@ -489,6 +556,11 @@ export function createUI({ attractionsData, distancesData, actions }) {
               </div>
 
               <div class="rec-actions">
+                ${
+                  !(result.planStatus?.planMode === 'planned' && result.planStatus?.nextPlanned?.attr?.id === attr.id)
+                    ? `<button type="button" class="btn btn-sm btn-secondary" data-action="promote-to-plan" data-attr-id="${escapeHtml(attr.id)}">📋 次の順番へ入替</button>`
+                    : ''
+                }
                 ${
                   isLive
                     ? `
@@ -563,6 +635,7 @@ export function createUI({ attractionsData, distancesData, actions }) {
       ${suspendedWatchHtml}
       ${calibrationHtml}
       ${dpaAlertsHtml}
+      ${planNextHtml}
       <div class="section-heading">
         <span>今すぐ行くべき候補 Top 3</span>
         <span class="muted">${isLive ? 'リアルタイム最適化' : '事前シミュレーション'}</span>
@@ -575,6 +648,58 @@ export function createUI({ attractionsData, distancesData, actions }) {
 
   function renderTimeline(state, result) {
     const s = result.summary;
+    const tlPlanMode = result.planStatus?.planMode || 'auto';
+    const tlPlannedIds = state.settings.plannedOrder || [];
+    const tlBaseIds = state.settings.basePlannedOrder || [];
+    const tlCanRestore = tlBaseIds.length > 0 && !sameIdOrder(tlBaseIds, tlPlannedIds);
+    const tlSwap = result.planStatus?.swapSuggestion;
+
+    const tlSwapHtml = tlSwap
+      ? `
+        <div class="plan-swap-box" style="margin-top:8px;">
+          <div style="font-weight:700; font-size:0.84rem; color:#9a3412;">🔄 混雑・距離による入替おすすめ</div>
+          <div class="muted" style="margin:3px 0 6px; color:#7c2d12;">${escapeHtml(tlSwap.reason)}</div>
+          <button type="button" class="btn btn-sm btn-teal" data-action="promote-to-plan" data-attr-id="${escapeHtml(tlSwap.recommended.attr.id)}">
+            🔄 「${escapeHtml(tlSwap.recommended.attr.name)}」を次へ入替
+          </button>
+        </div>
+      `
+      : '';
+
+    const planControlHtml = `
+      <div class="card">
+        <div class="section-heading" style="margin-top:0;">
+          <span>📋 回る順番・当日臨機応変入替</span>
+          <span class="badge ${tlPlanMode === 'planned' ? 'badge-plan' : 'badge-want'}">
+            ${tlPlanMode === 'planned' ? `指定順 (${tlPlannedIds.length}件)` : 'AIおまかせ順'}
+          </span>
+        </div>
+        <div class="segmented segmented-2" role="group" aria-label="回る順番モード">
+          <button type="button" class="seg-btn ${tlPlanMode === 'auto' ? 'is-active' : ''}" data-action="set-plan-mode" data-mode="auto">✨ おまかせ最適順</button>
+          <button type="button" class="seg-btn ${tlPlanMode === 'planned' ? 'is-active is-want' : ''}" data-action="set-plan-mode" data-mode="planned">📋 事前設定順（入替可）</button>
+        </div>
+        <div class="plan-sort-row">
+          <button type="button" class="btn btn-sm btn-secondary" data-action="plan-sort-distance">📍 現在地から近い順</button>
+          <button type="button" class="btn btn-sm btn-secondary" data-action="plan-sort-wait">⏱ 空いている順</button>
+          <button type="button" class="btn btn-sm btn-secondary" data-action="plan-sort-optimal">✨ AI最適順</button>
+          ${tlCanRestore ? '<button type="button" class="btn btn-sm btn-teal" data-action="plan-restore-base">↩ 事前計画へ戻す</button>' : ''}
+        </div>
+        ${tlSwapHtml}
+        <div class="combo-wrap" style="margin-top:8px;">
+          <input
+            type="search"
+            id="tl-add-attr-input"
+            class="input combo-input"
+            placeholder="➕ 順番にアトラクションを追加（名前入力）"
+            autocomplete="off"
+            data-selected-label=""
+            aria-label="順番にアトラクションを追加"
+          />
+          <button type="button" class="combo-clear-btn" data-action="clear-combo" data-input-id="tl-add-attr-input" aria-label="検索をクリア">✕</button>
+          <div class="combo-menu" id="tl-add-attr-menu" hidden></div>
+        </div>
+      </div>
+    `;
     const missedHtml =
       s.missedMusts.length > 0
         ? `
@@ -621,6 +746,7 @@ export function createUI({ attractionsData, distancesData, actions }) {
 
               if (item.kind === 'standby') {
                 const areaLabel = areaNames[item.attraction.area] || item.attraction.area;
+                const aid = escapeHtml(item.attraction.id);
                 return `
                   <div class="tl-item">
                     <div class="tl-time">${startStr}<span class="tl-time-end">〜${endStr}</span></div>
@@ -630,10 +756,17 @@ export function createUI({ attractionsData, distancesData, actions }) {
                         <span class="badge ${item.priority === 'must' ? 'badge-must' : 'badge-want'}">
                           ${item.priority === 'must' ? '必須' : '行けたら'}
                         </span>
+                        ${item.planOrderIndex ? `<span class="badge badge-plan">計画 #${item.planOrderIndex}</span>` : ''}
                         ${item.waitInfo.isSingleRiderApplied ? '<span class="badge badge-sr">SR</span>' : ''}
                       </div>
                       <div class="tl-meta">
                         ${escapeHtml(areaLabel)} ・ 待ち ${item.waitMin}分${item.waitInfo.isLiveOverride ? '(実測)' : '(予測)'} ・ 体験 ${item.attraction.duration_min}分
+                      </div>
+                      <div class="tl-reorder-actions">
+                        <button type="button" class="tl-mini-btn" data-action="tl-plan-move" data-attr-id="${aid}" data-dir="up" aria-label="1つ前へ">↑ 前へ</button>
+                        <button type="button" class="tl-mini-btn" data-action="tl-plan-move" data-attr-id="${aid}" data-dir="down" aria-label="1つ後へ">↓ 後へ</button>
+                        <button type="button" class="tl-mini-btn" data-action="tl-plan-move" data-attr-id="${aid}" data-dir="top">🔝 次へ</button>
+                        <button type="button" class="tl-mini-btn is-danger" data-action="tl-plan-remove" data-attr-id="${aid}">✕ 外す</button>
                       </div>
                     </div>
                   </div>
@@ -710,6 +843,7 @@ export function createUI({ attractionsData, distancesData, actions }) {
         </div>
       </div>
       ${missedHtml}
+      ${planControlHtml}
       <div class="section-heading">
         <span>推奨タイムライン (${minToTime(result.startMin)} 〜 ${state.settings.leaveTime})</span>
       </div>
@@ -1526,6 +1660,36 @@ export function createUI({ attractionsData, distancesData, actions }) {
           ? 'priority_seating'
           : 'standby';
     }
+  }
+
+  function buildPlanAddAttrCandidates(state, rawQuery, targetName) {
+    const plannedList = state?.settings?.plannedOrder || [];
+    const plannedRank = new Map(plannedList.map((id, idx) => [id, idx + 1]));
+    const matches = [];
+    for (const a of attractions) {
+      const areaLabel = areaNames[a.area] || a.area;
+      const p = state?.settings?.priorities?.[a.id] ?? 'want';
+      const pLabel = p === 'must' ? '必須' : p === 'skip' ? '不要' : '行けたら';
+      const rank = plannedRank.get(a.id);
+      const score = scoreSearchMatch(rawQuery, getAttrSearchKeywords(a), [areaLabel]);
+      if (score >= 0) {
+        matches.push({
+          score,
+          groupOrder: rank ? 1 : 0,
+          value: a.id,
+          label: a.name,
+          icon: rank ? '✅' : '🎢',
+          title: a.name,
+          sub: `${areaLabel} ・ ${rank ? `計画済 #${rank}` : pLabel}`,
+        });
+      }
+    }
+    matches.sort((a, b) => a.score - b.score || a.groupOrder - b.groupOrder);
+    return renderComboItemsHtml(targetName, matches, '一致するアトラクションが見つかりません');
+  }
+
+  function sameIdOrder(a = [], b = []) {
+    return a.length === b.length && a.every((v, i) => v === b[i]);
   }
 
   function findNearestVisibleMapTarget(svgX, svgY, maxDist = 34) {
@@ -2430,6 +2594,85 @@ export function createUI({ attractionsData, distancesData, actions }) {
         </div>
       </div>
 
+      <div class="card" id="planned-order-card">
+        <div class="section-heading" style="margin-top:0;">
+          <span>📋 回る順番の事前設定（カスタムルート）</span>
+          <span class="badge ${state.settings.planMode === 'planned' ? 'badge-plan' : 'badge-want'}">
+            ${state.settings.planMode === 'planned' ? `指定順ON (${(state.settings.plannedOrder || []).length}件)` : 'おまかせ中'}
+          </span>
+        </div>
+        <p class="muted" style="margin:0 0 8px;">
+          事前にお好みの巡回順を組めます。当日は「タイムライン」「おすすめ」から混雑やDPA・現在地に合わせていつでも入れ替え可能です。
+        </p>
+        <div class="segmented segmented-2" role="group" aria-label="事前巡回モード">
+          <button type="button" class="seg-btn ${state.settings.planMode !== 'planned' ? 'is-active' : ''}" data-action="set-plan-mode" data-mode="auto">✨ おまかせ最適順</button>
+          <button type="button" class="seg-btn ${state.settings.planMode === 'planned' ? 'is-active is-want' : ''}" data-action="set-plan-mode" data-mode="planned">📋 事前設定順で回る</button>
+        </div>
+        <div class="preset-row" style="margin-top:8px;">
+          <button type="button" class="btn btn-sm btn-teal" data-action="plan-import-optimal">今の推奨順を取り込む</button>
+          <button type="button" class="btn btn-sm btn-secondary" data-action="plan-load-musts">必須施設を順番へ</button>
+          <button type="button" class="btn btn-sm btn-outline-danger" data-action="plan-clear">順番クリア</button>
+        </div>
+        <div class="combo-wrap" style="margin-top:6px;">
+          <input
+            type="search"
+            id="plan-add-attr-input"
+            class="input combo-input"
+            placeholder="➕ アトラクションを名前で追加（例：アナ雪・ソアリン）"
+            autocomplete="off"
+            data-selected-label=""
+            aria-label="回る順番にアトラクションを追加"
+          />
+          <button type="button" class="combo-clear-btn" data-action="clear-combo" data-input-id="plan-add-attr-input" aria-label="検索をクリア">✕</button>
+          <div class="combo-menu" id="plan-add-attr-menu" hidden></div>
+        </div>
+        ${
+          (state.settings.plannedOrder || []).length === 0
+            ? '<p class="muted" style="margin:8px 0 0;">順番リストはまだ空です。「今の推奨順を取り込む」または上の検索から追加してください。</p>'
+            : `
+              <div class="plan-order-list">
+                ${(state.settings.plannedOrder || [])
+                  .map((id, idx, arr) => {
+                    const attr = attractionsById.get(id);
+                    if (!attr) return '';
+                    const isDone = Boolean(state.live.active && (state.live.completedIds || []).includes(id));
+                    const aid = escapeHtml(id);
+                    return `
+                      <div class="plan-order-item ${isDone ? 'is-done' : ''}">
+                        <span class="plan-order-num">${idx + 1}</span>
+                        <div class="list-item-main">
+                          <div class="list-item-title">
+                            ${escapeHtml(attr.name)}
+                            ${isDone ? '<span class="badge badge-live">済</span>' : ''}
+                          </div>
+                          <div class="list-item-sub">${escapeHtml(areaNames[attr.area] || attr.area)}</div>
+                        </div>
+                        <div class="plan-order-btns">
+                          <button type="button" class="tl-mini-btn" data-action="plan-move" data-attr-id="${aid}" data-dir="up" ${idx === 0 ? 'disabled' : ''}>↑</button>
+                          <button type="button" class="tl-mini-btn" data-action="plan-move" data-attr-id="${aid}" data-dir="down" ${idx === arr.length - 1 ? 'disabled' : ''}>↓</button>
+                          <button type="button" class="tl-mini-btn" data-action="plan-move" data-attr-id="${aid}" data-dir="top">先頭</button>
+                          <button type="button" class="tl-mini-btn is-danger" data-action="plan-remove" data-attr-id="${aid}">✕</button>
+                        </div>
+                      </div>
+                    `;
+                  })
+                  .join('')}
+              </div>
+              <div class="plan-sort-row" style="margin-top:8px;">
+                <button type="button" class="btn btn-sm btn-secondary" data-action="plan-sort-distance">📍 近い順</button>
+                <button type="button" class="btn btn-sm btn-secondary" data-action="plan-sort-wait">⏱ 空いてる順</button>
+                <button type="button" class="btn btn-sm btn-secondary" data-action="plan-sort-optimal">✨ AI最適順</button>
+                ${
+                  (state.settings.basePlannedOrder || []).length > 0 &&
+                  !sameIdOrder(state.settings.basePlannedOrder || [], state.settings.plannedOrder || [])
+                    ? '<button type="button" class="btn btn-sm btn-teal" data-action="plan-restore-base">↩ 事前計画へ戻す</button>'
+                    : ''
+                }
+              </div>
+            `
+        }
+      </div>
+
       <div class="card" id="attraction-picker-card">
         <div class="section-heading" style="margin-top:0;">
           <span>行きたいアトラクション設定</span>
@@ -2585,6 +2828,100 @@ export function createUI({ attractionsData, distancesData, actions }) {
       } else {
         showToast(res.error || '追加に失敗しました');
       }
+    } else if (action === 'go-timeline-plan') {
+      switchTab('timeline');
+    } else if (action === 'promote-to-plan' && attrId) {
+      actions.moveInPlannedOrder(attrId, 'top');
+      const attr = attractionsById.get(attrId);
+      showToast(`「${attr?.name || attrId}」を次の順番に入れ替えました`);
+    } else if (action === 'plan-defer-attr' && attrId) {
+      actions.moveInPlannedOrder(attrId, 'defer');
+      const attr = attractionsById.get(attrId);
+      showToast(`「${attr?.name || attrId}」を後回しに入れ替えました`);
+    }
+  });
+
+  // Event Delegation: Timeline Panel
+  els.panels.timeline.addEventListener('click', (e) => {
+    const comboItem = e.target.closest('.combo-item');
+    if (comboItem && comboItem.dataset.comboTarget === 'tl-add-attr') {
+      const attrId = comboItem.dataset.comboValue || '';
+      const attr = attractionsById.get(attrId);
+      closeAllComboMenus();
+      if (attr) {
+        actions.addToPlannedOrder(attrId);
+        showToast(`「${attr.name}」を回る順番に追加しました`);
+      }
+      return;
+    }
+
+    const btn = e.target.closest('[data-action]');
+    if (!btn) return;
+    const { action, attrId, dir, mode, inputId } = btn.dataset;
+
+    if (action === 'clear-combo' && inputId === 'tl-add-attr-input') {
+      const inp = document.getElementById('tl-add-attr-input');
+      if (inp) {
+        inp.value = '';
+        inp.focus();
+      }
+      openComboMenu(document.getElementById('tl-add-attr-menu'), buildPlanAddAttrCandidates(lastState, '', 'tl-add-attr'));
+    } else if (action === 'set-plan-mode' && mode) {
+      actions.setPlanMode(mode);
+      showToast(mode === 'planned' ? '事前設定順（カスタム入替）で表示中' : 'AIおまかせ最適順で表示中');
+    } else if (action === 'plan-sort-distance') {
+      actions.reorderPlannedByDistance();
+      showToast('現在地から近い順に並べ替えました');
+    } else if (action === 'plan-sort-wait') {
+      actions.reorderPlannedByWait();
+      showToast('待ち時間が短い順に並べ替えました');
+    } else if (action === 'plan-sort-optimal') {
+      actions.reorderPlannedByOptimal();
+      showToast('AI最適順に並べ替えました');
+    } else if (action === 'plan-restore-base') {
+      const res = actions.restoreBasePlannedOrder();
+      showToast(res.ok ? '事前の計画順に戻しました' : '事前計画が保存されていません');
+    } else if (action === 'promote-to-plan' && attrId) {
+      actions.moveInPlannedOrder(attrId, 'top');
+      const attr = attractionsById.get(attrId);
+      showToast(`「${attr?.name || attrId}」を次の順番に入れ替えました`);
+    } else if (action === 'tl-plan-move' && attrId && dir) {
+      actions.moveInPlannedOrder(attrId, dir);
+      showToast('回る順番を入れ替えました');
+    } else if (action === 'tl-plan-remove' && attrId) {
+      actions.removeFromPlannedOrder(attrId);
+      showToast('順番リストから外しました');
+    }
+  });
+
+  els.panels.timeline.addEventListener('focusin', (e) => {
+    const t = e.target;
+    if (t.id === 'tl-add-attr-input') {
+      openComboMenu(document.getElementById('tl-add-attr-menu'), buildPlanAddAttrCandidates(lastState, t.value, 'tl-add-attr'));
+    }
+  });
+
+  els.panels.timeline.addEventListener('input', (e) => {
+    const t = e.target;
+    if (t.id === 'tl-add-attr-input') {
+      openComboMenu(document.getElementById('tl-add-attr-menu'), buildPlanAddAttrCandidates(lastState, t.value, 'tl-add-attr'));
+    }
+  });
+
+  els.panels.timeline.addEventListener('keydown', (e) => {
+    const t = e.target;
+    if (t.id !== 'tl-add-attr-input') return;
+    const menu = document.getElementById('tl-add-attr-menu');
+    if (e.key === 'Enter' && menu && !menu.hidden) {
+      const firstItem = menu.querySelector('.combo-item');
+      if (firstItem) {
+        e.preventDefault();
+        firstItem.click();
+      }
+    } else if (e.key === 'Escape') {
+      closeAllComboMenus();
+      t.value = '';
+      t.blur();
     }
   });
 
@@ -3227,10 +3564,20 @@ export function createUI({ attractionsData, distancesData, actions }) {
       applySettingsRestSelection(restId);
       return;
     }
+    if (comboItem && comboItem.dataset.comboTarget === 'plan-add-attr') {
+      const attrId = comboItem.dataset.comboValue ?? '';
+      const attr = attractionsById.get(attrId);
+      closeAllComboMenus();
+      if (attr) {
+        actions.addToPlannedOrder(attrId);
+        showToast(`「${attr.name}」を順番リストに追加しました`);
+      }
+      return;
+    }
 
     const btn = e.target.closest('[data-action]');
     if (!btn) return;
-    const { action, attrId, priority, mult, weather, eventId, inputId } = btn.dataset;
+    const { action, attrId, priority, mult, weather, eventId, inputId, dir, mode } = btn.dataset;
 
     if (action === 'clear-combo' && inputId === 'ev-restaurant-input') {
       const hiddenEl = document.getElementById('ev-restaurant');
@@ -3242,6 +3589,64 @@ export function createUI({ attractionsData, distancesData, actions }) {
         inp.focus();
       }
       openComboMenu(document.getElementById('ev-restaurant-menu'), buildSettingsRestCandidates(''));
+      return;
+    }
+    if (action === 'clear-combo' && inputId === 'plan-add-attr-input') {
+      const inp = document.getElementById('plan-add-attr-input');
+      if (inp) {
+        inp.value = '';
+        inp.focus();
+      }
+      openComboMenu(document.getElementById('plan-add-attr-menu'), buildPlanAddAttrCandidates(lastState, '', 'plan-add-attr'));
+      return;
+    }
+    if (action === 'set-plan-mode' && mode) {
+      actions.setPlanMode(mode);
+      showToast(mode === 'planned' ? '事前設定順（カスタム入替）に切り替えました' : 'AIおまかせ最適順に切り替えました');
+      return;
+    }
+    if (action === 'plan-import-optimal') {
+      actions.importCurrentOptimalOrder();
+      showToast('現在の推奨ルート順をカスタム順に取り込みました');
+      return;
+    }
+    if (action === 'plan-load-musts') {
+      actions.loadMustsIntoPlannedOrder();
+      showToast('「必須」アトラクションを順番リストに読み込みました');
+      return;
+    }
+    if (action === 'plan-clear') {
+      actions.clearPlannedOrder();
+      showToast('順番リストをクリアしておまかせ順に戻しました');
+      return;
+    }
+    if (action === 'plan-move' && attrId && dir) {
+      actions.moveInPlannedOrder(attrId, dir);
+      return;
+    }
+    if (action === 'plan-remove' && attrId) {
+      actions.removeFromPlannedOrder(attrId);
+      showToast('順番リストから外しました');
+      return;
+    }
+    if (action === 'plan-sort-distance') {
+      actions.reorderPlannedByDistance();
+      showToast('現在地から近い順に並べ替えました');
+      return;
+    }
+    if (action === 'plan-sort-wait') {
+      actions.reorderPlannedByWait();
+      showToast('待ち時間が短い順に並べ替えました');
+      return;
+    }
+    if (action === 'plan-sort-optimal') {
+      actions.reorderPlannedByOptimal();
+      showToast('AI最適順に並べ替えました');
+      return;
+    }
+    if (action === 'plan-restore-base') {
+      const res = actions.restoreBasePlannedOrder();
+      showToast(res.ok ? '事前の計画順に戻しました' : '事前計画が保存されていません');
       return;
     }
     if (action === 'clear-search-filter' && btn.dataset.target === 'settings-attr') {
@@ -3327,6 +3732,8 @@ export function createUI({ attractionsData, distancesData, actions }) {
           t.select();
         } catch (_) {}
       }, 0);
+    } else if (t.id === 'plan-add-attr-input') {
+      openComboMenu(document.getElementById('plan-add-attr-menu'), buildPlanAddAttrCandidates(lastState, t.value, 'plan-add-attr'));
     }
   });
 
@@ -3335,6 +3742,8 @@ export function createUI({ attractionsData, distancesData, actions }) {
     if (t.id === 'settings-attr-search') {
       settingsAttrQuery = t.value;
       applySettingsAttrFilter();
+    } else if (t.id === 'plan-add-attr-input') {
+      openComboMenu(document.getElementById('plan-add-attr-menu'), buildPlanAddAttrCandidates(lastState, t.value, 'plan-add-attr'));
     } else if (t.id === 'ev-restaurant-input') {
       const hiddenEl = document.getElementById('ev-restaurant');
       if (hiddenEl && t.value !== (t.dataset.selectedLabel || '')) {
@@ -3346,8 +3755,9 @@ export function createUI({ attractionsData, distancesData, actions }) {
 
   els.panels.settings.addEventListener('keydown', (e) => {
     const t = e.target;
-    if (t.id !== 'ev-restaurant-input') return;
-    const menu = document.getElementById('ev-restaurant-menu');
+    if (t.id !== 'ev-restaurant-input' && t.id !== 'plan-add-attr-input') return;
+    const menuId = t.id === 'ev-restaurant-input' ? 'ev-restaurant-menu' : 'plan-add-attr-menu';
+    const menu = document.getElementById(menuId);
     if (e.key === 'Enter' && menu && !menu.hidden) {
       const firstItem = menu.querySelector('.combo-item');
       if (firstItem) {
@@ -3364,7 +3774,7 @@ export function createUI({ attractionsData, distancesData, actions }) {
   document.addEventListener('click', (e) => {
     if (!e.target.closest('.combo-wrap')) {
       closeAllComboMenus();
-      ['map-origin-input', 'map-dest-input', 'ev-restaurant-input'].forEach((id) => {
+      ['map-origin-input', 'map-dest-input', 'ev-restaurant-input', 'plan-add-attr-input', 'tl-add-attr-input'].forEach((id) => {
         const inp = document.getElementById(id);
         if (inp && document.activeElement !== inp) {
           inp.value = inp.dataset.selectedLabel || '';

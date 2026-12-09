@@ -96,6 +96,9 @@ export function createDefaultState(attractions = []) {
       crowdMultiplier: 1.0,
       weather: 'sunny',
       priorities,
+      planMode: 'auto',
+      plannedOrder: [],
+      basePlannedOrder: [],
     },
     fixedEvents: [],
     live: {
@@ -189,6 +192,19 @@ export function loadState(attractions, areaNames = {}) {
         }
       }
     }
+
+    if (Array.isArray(s.plannedOrder)) {
+      base.settings.plannedOrder = [
+        ...new Set(s.plannedOrder.filter((id) => validIds.has(id))),
+      ];
+    }
+    if (Array.isArray(s.basePlannedOrder)) {
+      base.settings.basePlannedOrder = [
+        ...new Set(s.basePlannedOrder.filter((id) => validIds.has(id))),
+      ];
+    }
+    base.settings.planMode =
+      s.planMode === 'planned' && base.settings.plannedOrder.length > 0 ? 'planned' : 'auto';
 
     if (Array.isArray(parsed.fixedEvents)) {
       base.fixedEvents = parsed.fixedEvents

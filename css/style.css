@@ -1514,6 +1514,101 @@ textarea {
   margin-bottom: 10px;
 }
 
+.badge-plan {
+  background: #ede9fe;
+  color: #5b21b6;
+}
+
+.plan-next-card {
+  background: linear-gradient(135deg, #f5f3ff, #eef2ff);
+  border: 1.5px solid #c4b5fd;
+}
+
+.plan-swap-box {
+  padding: 10px;
+  border-radius: 10px;
+  background: #fff7ed;
+  border: 1px solid #fdba74;
+}
+
+.plan-sort-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.plan-order-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.plan-order-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+}
+
+.plan-order-item.is-done {
+  opacity: 0.65;
+  background: #f0fdf4;
+}
+
+.plan-order-num {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--navy);
+  color: #ffffff;
+  font-size: 0.76rem;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.plan-order-btns,
+.tl-reorder-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.tl-reorder-actions {
+  margin-top: 6px;
+}
+
+.tl-mini-btn {
+  min-height: 28px;
+  padding: 2px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: #ffffff;
+  color: var(--navy);
+  font-size: 0.72rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.tl-mini-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.tl-mini-btn.is-danger {
+  color: #b91c1c;
+  border-color: #fecaca;
+}
+
 @media (max-width: 380px) {
   .form-grid {
     grid-template-columns: 1fr;

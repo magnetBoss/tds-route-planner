@@ -13,7 +13,7 @@ import {
   resetLiveState,
   resetAllState,
 } from './storage.js';
-import { optimize } from './optimizer.js';
+import { optimize, calcPreciseTravel, getWaitInfo } from './optimizer.js';
 import { parseBulkLiveInput } from './tdrStats.js';
 import { ATTRACTION_COORDS, RESTAURANT_COORDS, latLngToMapXY } from './parkMap.js';
 import { RESTAURANTS, getRestaurantById } from './restaurants.js';
@@ -66,6 +66,40 @@ async function bootstrap() {
     if (persist) saveState(state);
     const result = optimize(state, attractionsData, distancesData);
     ui.renderAll(state, result, { preserveLiveDom, preserveSettingsDom });
+  }
+
+  function getCurrentAutoOrderIds() {
+    const autoRes = optimize(state, attractionsData, distancesData, {
+      skipTips: true,
+      overridePlanMode: 'auto',
+    });
+    const ids = [];
+    for (const item of autoRes.timeline) {
+      if (
+        (item.kind === 'standby' || item.kind === 'acquired_dpa' || item.kind === 'proposed_dpa') &&
+        item.attraction &&
+        !ids.includes(item.attraction.id)
+      ) {
+        ids.push(item.attraction.id);
+      }
+    }
+    return ids;
+  }
+
+  function syncBaseOrderIfPrePlan() {
+    if (!state.live.active) {
+      state.settings.basePlannedOrder = [...(state.settings.plannedOrder || [])];
+    }
+  }
+
+  function ensureSeededPlannedOrder() {
+    if (!Array.isArray(state.settings.plannedOrder) || state.settings.plannedOrder.length === 0) {
+      const seeded = getCurrentAutoOrderIds();
+      state.settings.plannedOrder = seeded;
+      if (!Array.isArray(state.settings.basePlannedOrder) || state.settings.basePlannedOrder.length === 0) {
+        state.settings.basePlannedOrder = [...seeded];
+      }
+    }
   }
 
   const actions = {
@@ -474,6 +508,207 @@ async function bootstrap() {
 
     setPriority(attrId, priority) {
       state.settings.priorities[attrId] = priority;
+      commit();
+    },
+
+    setPlanMode(mode) {
+      if (mode === 'planned') {
+        ensureSeededPlannedOrder();
+        state.settings.planMode = state.settings.plannedOrder.length > 0 ? 'planned' : 'auto';
+      } else {
+        state.settings.planMode = 'auto';
+      }
+      commit();
+    },
+
+    addToPlannedOrder(attrId, { toFront = false } = {}) {
+      if (!validAttrIds.has(attrId)) return;
+      if ((state.settings.priorities[attrId] ?? 'want') === 'skip') {
+        state.settings.priorities[attrId] = 'want';
+      }
+      const list = (state.settings.plannedOrder || []).filter((id) => id !== attrId);
+      if (toFront) {
+        const completedSet = new Set(state.live.active ? state.live.completedIds || [] : []);
+        const insertIdx = list.findIndex((id) => !completedSet.has(id));
+        if (insertIdx === -1) list.push(attrId);
+        else list.splice(insertIdx, 0, attrId);
+      } else {
+        list.push(attrId);
+      }
+      state.settings.plannedOrder = list;
+      state.settings.planMode = 'planned';
+      syncBaseOrderIfPrePlan();
+      commit();
+    },
+
+    removeFromPlannedOrder(attrId) {
+      state.settings.plannedOrder = (state.settings.plannedOrder || []).filter((id) => id !== attrId);
+      if (state.settings.plannedOrder.length === 0) {
+        state.settings.planMode = 'auto';
+      }
+      syncBaseOrderIfPrePlan();
+      commit();
+    },
+
+    moveInPlannedOrder(attrId, direction) {
+      if (!validAttrIds.has(attrId)) return;
+      if (state.settings.planMode !== 'planned' || !(state.settings.plannedOrder || []).length) {
+        ensureSeededPlannedOrder();
+      }
+      if ((state.settings.priorities[attrId] ?? 'want') === 'skip') {
+        state.settings.priorities[attrId] = 'want';
+      }
+      const list = [...(state.settings.plannedOrder || [])];
+      if (!list.includes(attrId)) list.push(attrId);
+
+      const completedSet = new Set(state.live.active ? state.live.completedIds || [] : []);
+      const completed = list.filter((id) => completedSet.has(id));
+      const active = list.filter((id) => !completedSet.has(id));
+      const idx = active.indexOf(attrId);
+      if (idx >= 0) {
+        if (direction === 'up' && idx > 0) {
+          [active[idx - 1], active[idx]] = [active[idx], active[idx - 1]];
+        } else if (direction === 'down' && idx < active.length - 1) {
+          [active[idx], active[idx + 1]] = [active[idx + 1], active[idx]];
+        } else if (direction === 'top') {
+          active.splice(idx, 1);
+          active.unshift(attrId);
+        } else if (direction === 'defer') {
+          const targetIdx = Math.min(active.length - 1, idx + 2);
+          active.splice(idx, 1);
+          active.splice(targetIdx, 0, attrId);
+        }
+      }
+      state.settings.plannedOrder = [...completed, ...active];
+      state.settings.planMode = 'planned';
+      syncBaseOrderIfPrePlan();
+      commit();
+    },
+
+    importCurrentOptimalOrder() {
+      const ids = getCurrentAutoOrderIds();
+      state.settings.plannedOrder = ids;
+      state.settings.planMode = ids.length > 0 ? 'planned' : 'auto';
+      syncBaseOrderIfPrePlan();
+      commit();
+    },
+
+    loadMustsIntoPlannedOrder() {
+      const mustIds = attractions
+        .filter((a) => (state.settings.priorities[a.id] ?? 'want') === 'must')
+        .map((a) => a.id);
+      const mustSet = new Set(mustIds);
+      const autoIds = getCurrentAutoOrderIds().filter((id) => mustSet.has(id));
+      for (const id of mustIds) {
+        if (!autoIds.includes(id)) autoIds.push(id);
+      }
+      state.settings.plannedOrder = autoIds;
+      state.settings.planMode = autoIds.length > 0 ? 'planned' : 'auto';
+      syncBaseOrderIfPrePlan();
+      commit();
+    },
+
+    reorderPlannedByDistance() {
+      ensureSeededPlannedOrder();
+      const completedSet = new Set(state.live.active ? state.live.completedIds || [] : []);
+      const completed = (state.settings.plannedOrder || []).filter((id) => completedSet.has(id));
+      const pool = (state.settings.plannedOrder || []).filter((id) => !completedSet.has(id));
+
+      let curPos = state.live.active && state.live.currentPos ? state.live.currentPos : null;
+      let curArea = state.live.active ? state.live.currentArea || 'entrance' : 'entrance';
+      let curAttrId = null;
+      const ordered = [];
+
+      while (pool.length > 0) {
+        let bestIdx = 0;
+        let bestMin = Infinity;
+        for (let i = 0; i < pool.length; i += 1) {
+          const attr = attractions.find((a) => a.id === pool[i]);
+          if (!attr) continue;
+          const tr = calcPreciseTravel({
+            fromPos: curPos,
+            fromAttrId: curAttrId,
+            fromArea: curArea,
+            toAttrId: attr.id,
+            toArea: attr.area,
+            distancesData,
+          });
+          if (tr.walkMin < bestMin) {
+            bestMin = tr.walkMin;
+            bestIdx = i;
+          }
+        }
+        const [pickedId] = pool.splice(bestIdx, 1);
+        ordered.push(pickedId);
+        const pickedAttr = attractions.find((a) => a.id === pickedId);
+        if (pickedAttr) {
+          curArea = pickedAttr.area;
+          curAttrId = pickedAttr.id;
+          curPos = null;
+        }
+      }
+
+      state.settings.plannedOrder = [...completed, ...ordered];
+      state.settings.planMode = state.settings.plannedOrder.length > 0 ? 'planned' : 'auto';
+      syncBaseOrderIfPrePlan();
+      commit();
+    },
+
+    reorderPlannedByWait() {
+      ensureSeededPlannedOrder();
+      const sim = optimize(state, attractionsData, distancesData, { skipTips: true });
+      const completedSet = new Set(state.live.active ? state.live.completedIds || [] : []);
+      const completed = (state.settings.plannedOrder || []).filter((id) => completedSet.has(id));
+      const remaining = (state.settings.plannedOrder || []).filter((id) => !completedSet.has(id));
+
+      remaining.sort((idA, idB) => {
+        const a = attractions.find((x) => x.id === idA);
+        const b = attractions.find((x) => x.id === idB);
+        if (!a || !b) return 0;
+        const stA = state.live.active ? state.live.statusOverrides?.[idA] ?? 'open' : 'open';
+        const stB = state.live.active ? state.live.statusOverrides?.[idB] ?? 'open' : 'open';
+        if (stA !== 'open' && stB === 'open') return 1;
+        if (stA === 'open' && stB !== 'open') return -1;
+        const wA = getWaitInfo(a, sim.startMin, state, true, sim.calibration).effectiveWait;
+        const wB = getWaitInfo(b, sim.startMin, state, true, sim.calibration).effectiveWait;
+        return wA - wB;
+      });
+
+      state.settings.plannedOrder = [...completed, ...remaining];
+      state.settings.planMode = state.settings.plannedOrder.length > 0 ? 'planned' : 'auto';
+      syncBaseOrderIfPrePlan();
+      commit();
+    },
+
+    reorderPlannedByOptimal() {
+      ensureSeededPlannedOrder();
+      const autoIds = getCurrentAutoOrderIds();
+      const rankMap = new Map(autoIds.map((id, idx) => [id, idx]));
+      const completedSet = new Set(state.live.active ? state.live.completedIds || [] : []);
+      const completed = (state.settings.plannedOrder || []).filter((id) => completedSet.has(id));
+      const remaining = (state.settings.plannedOrder || []).filter((id) => !completedSet.has(id));
+      remaining.sort((a, b) => (rankMap.get(a) ?? 999) - (rankMap.get(b) ?? 999));
+
+      state.settings.plannedOrder = [...completed, ...remaining];
+      state.settings.planMode = state.settings.plannedOrder.length > 0 ? 'planned' : 'auto';
+      syncBaseOrderIfPrePlan();
+      commit();
+    },
+
+    restoreBasePlannedOrder() {
+      if (!Array.isArray(state.settings.basePlannedOrder) || state.settings.basePlannedOrder.length === 0) {
+        return { ok: false };
+      }
+      state.settings.plannedOrder = [...state.settings.basePlannedOrder];
+      state.settings.planMode = 'planned';
+      commit();
+      return { ok: true };
+    },
+
+    clearPlannedOrder() {
+      state.settings.plannedOrder = [];
+      state.settings.basePlannedOrder = [];
+      state.settings.planMode = 'auto';
       commit();
     },
 
