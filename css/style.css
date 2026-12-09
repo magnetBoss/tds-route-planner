@@ -1074,6 +1074,93 @@ textarea {
   align-items: center;
 }
 
+.map-route-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.map-route-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.map-route-tag {
+  flex-shrink: 0;
+  min-width: 66px;
+  text-align: center;
+  padding: 5px 6px;
+  border-radius: 8px;
+  font-size: 0.74rem;
+  font-weight: 800;
+}
+
+.map-route-tag.is-origin {
+  background: #dbeafe;
+  color: #1d4ed8;
+}
+
+.map-route-tag.is-dest {
+  background: #ccfbf1;
+  color: #0f766e;
+}
+
+.map-quick-select {
+  min-height: 40px;
+  flex: 1;
+  min-width: 0;
+  font-size: 0.85rem;
+}
+
+.map-gps-btn,
+.map-mode-pill {
+  white-space: nowrap;
+  flex-shrink: 0;
+  min-height: 40px;
+}
+
+.map-tap-mode-bar {
+  margin-top: 2px;
+}
+
+.seg-btn.is-active.is-origin-mode {
+  background: #2563eb;
+  border-color: #2563eb;
+  color: #ffffff;
+}
+
+.map-toolbar-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.map-card.is-picking-origin {
+  border: 2px solid #2563eb;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.16);
+}
+
+.map-origin-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: #eff6ff;
+  border: 1px solid #93c5fd;
+  color: #1d4ed8;
+  font-size: 0.8rem;
+  font-weight: 700;
+}
+
+.map-canvas-wrap {
+  position: relative;
+}
+
 .map-notice {
   font-size: 0.78rem;
   padding: 7px 10px;
@@ -1090,13 +1177,13 @@ textarea {
 
 .map-top-overlay {
   position: absolute;
-  top: 16px;
-  left: 16px;
+  top: 8px;
+  left: 8px;
   z-index: 6;
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  max-width: calc(100% - 32px);
+  max-width: calc(100% - 16px);
 }
 
 .map-overlay-chip {
@@ -1161,24 +1248,24 @@ textarea {
 
 .map-zoom-controls {
   position: absolute;
-  right: 16px;
-  bottom: 42px;
+  right: 8px;
+  bottom: 10px;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 6px;
   z-index: 6;
 }
 
 .map-zoom-btn {
-  width: 36px;
-  height: 36px;
-  border-radius: 9px;
+  width: 42px;
+  height: 42px;
+  border-radius: 10px;
   border: 1px solid var(--border);
   background: rgba(255, 255, 255, 0.94);
   backdrop-filter: blur(6px);
   color: var(--navy);
   font-weight: 800;
-  font-size: 0.9rem;
+  font-size: 1rem;
   box-shadow: 0 2px 6px rgba(15, 23, 42, 0.16);
   cursor: pointer;
 }

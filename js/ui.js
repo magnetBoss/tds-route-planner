@@ -100,6 +100,7 @@ export function createUI({ attractionsData, distancesData, actions }) {
   let liveRestFilter = 'popular'; // 'popular' | 'all'
   let bulkImportDraft = '';
   let mapRouteMode = 'selected'; // 'selected' | 'timeline'
+  let mapTapMode = 'dest'; // 'dest' | 'origin'
   let selectedMapAttrId = null;
   let selectedMapRestId = null;
   let mapZoom = 1.0;
@@ -1151,7 +1152,115 @@ export function createUI({ attractionsData, distancesData, actions }) {
     vp.scrollTo({ left: targetLeft, top: targetTop, behavior: 'smooth' });
   }
 
+  function resolveOriginSelectValue(state, result) {
+    const isLive = Boolean(state.live.active);
+    const activePos = isLive && state.live.currentPos ? state.live.currentPos : null;
+    if (!activePos) return `area:${result.startArea}`;
+    const matchedAttr = attractions.find((a) => activePos.label === `${a.name}付近`);
+    if (matchedAttr) return `attr:${matchedAttr.id}`;
+    const matchedRest = RESTAURANTS.find((r) => activePos.label === `${r.name}付近`);
+    if (matchedRest) return `rest:${matchedRest.id}`;
+    return 'custom';
+  }
+
+  function renderMapOriginOptions(state, result, userLabel) {
+    const selectedVal = resolveOriginSelectValue(state, result);
+    const customOpt =
+      selectedVal === 'custom'
+        ? `<option value="custom" selected>📍 ${escapeHtml(userLabel)}</option>`
+        : '';
+    const areaOpts = areaOrder
+      .map((id) => {
+        const val = `area:${id}`;
+        return `<option value="${escapeHtml(val)}" ${selectedVal === val ? 'selected' : ''}>${escapeHtml(areaNames[id] || id)}（エリア中心）</option>`;
+      })
+      .join('');
+    const attrOpts = attractions
+      .map((a) => {
+        const val = `attr:${a.id}`;
+        return `<option value="${escapeHtml(val)}" ${selectedVal === val ? 'selected' : ''}>${escapeHtml(a.name)}</option>`;
+      })
+      .join('');
+    const restOpts = RESTAURANTS.map((r) => {
+      const val = `rest:${r.id}`;
+      return `<option value="${escapeHtml(val)}" ${selectedVal === val ? 'selected' : ''}>🍽 ${escapeHtml(r.name)}</option>`;
+    }).join('');
+    return `
+      ${customOpt}
+      <optgroup label="エリア中心">${areaOpts}</optgroup>
+      <optgroup label="アトラクション付近">${attrOpts}</optgroup>
+      <optgroup label="レストラン付近">${restOpts}</optgroup>
+    `;
+  }
+
+  function renderMapDestOptions(state, result) {
+    const isLive = Boolean(state.live.active);
+    const selectedVal = selectedMapRestId
+      ? `rest:${selectedMapRestId}`
+      : selectedMapAttrId
+        ? `attr:${selectedMapAttrId}`
+        : '';
+    const attrOpts = attractions
+      .map((a) => {
+        const st = isLive ? state.live.statusOverrides?.[a.id] ?? 'open' : 'open';
+        const wi = getWaitInfo(a, result.startMin, state, true, result.calibration);
+        const stLabel = st === 'open' ? `${wi.effectiveWait}分` : st === 'suspended' ? '休止' : '終了';
+        const val = `attr:${a.id}`;
+        return `<option value="${escapeHtml(val)}" ${selectedVal === val ? 'selected' : ''}>${escapeHtml(a.name)}（${stLabel}）</option>`;
+      })
+      .join('');
+    const restOpts = RESTAURANTS.map((r) => {
+      const st = isLive ? state.live.restaurantStatusOverrides?.[r.id] ?? 'open' : 'open';
+      const wi = getRestaurantWaitInfo(r, result.startMin, state, {
+        orderMode: 'standby',
+        isNearTerm: true,
+        calibration: result.calibration,
+      });
+      const stLabel = st === 'open' ? `${wi.standbyWait}分` : '終了';
+      const val = `rest:${r.id}`;
+      return `<option value="${escapeHtml(val)}" ${selectedVal === val ? 'selected' : ''}>🍽 ${escapeHtml(r.name)}（${stLabel}）</option>`;
+    }).join('');
+    return `
+      <optgroup label="アトラクション">${attrOpts}</optgroup>
+      <optgroup label="レストラン">${restOpts}</optgroup>
+    `;
+  }
+
+  function findNearestVisibleMapTarget(svgX, svgY, maxDist = 34) {
+    const scheduledRestIds = new Set(
+      (lastState?.fixedEvents || []).map((ev) => ev.restaurantId).filter(Boolean)
+    );
+    let best = null;
+    let bestScore = Infinity;
+
+    for (const a of attractions) {
+      const coord = ATTRACTION_COORDS[a.id];
+      if (!coord) continue;
+      const xy = latLngToMapXY(coord.lat, coord.lng);
+      const dist = Math.hypot(svgX - xy.x, svgY - xy.y);
+      if (dist <= maxDist && dist - 3 < bestScore) {
+        bestScore = dist - 3;
+        best = { kind: 'attr', id: a.id, dist };
+      }
+    }
+
+    for (const r of RESTAURANTS) {
+      if (!showMapRestaurants && r.id !== selectedMapRestId && !scheduledRestIds.has(r.id)) continue;
+      const coord = RESTAURANT_COORDS[r.id];
+      if (!coord) continue;
+      const xy = latLngToMapXY(coord.lat, coord.lng);
+      const dist = Math.hypot(svgX - xy.x, svgY - xy.y);
+      if (dist <= maxDist && dist < bestScore) {
+        bestScore = dist;
+        best = { kind: 'rest', id: r.id, dist };
+      }
+    }
+    return best;
+  }
+
   function renderMap(state, result) {
+    const prevVp = document.getElementById('map-viewport');
+    const savedScroll = prevVp ? { left: prevVp.scrollLeft, top: prevVp.scrollTop } : null;
     const isLive = Boolean(state.live.active);
     const activePos = isLive && state.live.currentPos ? state.live.currentPos : null;
     const baseCenter = AREA_CENTERS[result.startArea] || AREA_CENTERS.entrance;
@@ -1300,7 +1409,7 @@ export function createUI({ attractionsData, distancesData, actions }) {
         else if (priority === 'must') fill = '#dc2626';
         else if (priority === 'skip') fill = '#cbd5e1';
 
-        const r = isSelected ? 11 : topRank ? 9.5 : priority === 'skip' ? 6.5 : 8.5;
+        const r = isSelected ? 12 : topRank ? 10.5 : priority === 'skip' ? 7.5 : 9.5;
         const stroke = isSelected ? '#0f172a' : '#ffffff';
         const strokeW = isSelected ? 2.8 : 2;
 
@@ -1327,6 +1436,7 @@ export function createUI({ attractionsData, distancesData, actions }) {
 
         return `
           <g class="attr-pin ${isSelected ? 'is-selected' : ''}" data-action="select-map-attr" data-attr-id="${escapeHtml(attr.id)}">
+            <circle cx="${xy.x}" cy="${xy.y}" r="20" fill="transparent" />
             ${isSelected ? `<circle cx="${xy.x}" cy="${xy.y}" r="16.5" fill="rgba(14,116,144,0.22)" stroke="#0e7490" stroke-width="1" stroke-dasharray="3 2" />` : ''}
             ${
               showLabel
@@ -1374,7 +1484,7 @@ export function createUI({ attractionsData, distancesData, actions }) {
       const xy = latLngToMapXY(coord.lat, coord.lng);
       const restStatus = isLive ? state.live.restaurantStatusOverrides?.[rest.id] ?? 'open' : 'open';
       const fill = restStatus === 'closed' ? '#94a3b8' : isSelected ? '#0f2942' : '#ea580c';
-      const r = isSelected ? 10 : isScheduled ? 8.5 : 7.5;
+      const r = isSelected ? 11 : isScheduled ? 9.5 : 8.5;
       const stroke = isSelected ? '#38bdf8' : '#ffffff';
       const strokeW = isSelected ? 2.6 : 1.8;
       const waitInfo = getRestaurantWaitInfo(rest, result.startMin, state, {
@@ -1390,6 +1500,7 @@ export function createUI({ attractionsData, distancesData, actions }) {
 
       return `
         <g class="rest-pin ${isSelected ? 'is-selected' : ''}" data-action="select-map-rest" data-rest-id="${escapeHtml(rest.id)}">
+          <circle cx="${xy.x}" cy="${xy.y}" r="17" fill="transparent" />
           ${isSelected ? `<circle cx="${xy.x}" cy="${xy.y}" r="15.5" fill="rgba(234,88,12,0.22)" stroke="#ea580c" stroke-width="1" stroke-dasharray="3 2" />` : ''}
           ${showLabel ? `<line x1="${xy.x}" y1="${xy.y}" x2="${lx}" y2="${ly}" stroke="rgba(124,45,18,0.45)" stroke-width="1" />` : ''}
           <circle cx="${xy.x}" cy="${xy.y}" r="${r}" fill="${fill}" stroke="${stroke}" stroke-width="${strokeW}" filter="url(#pin-shadow)" />
@@ -1537,6 +1648,10 @@ export function createUI({ attractionsData, distancesData, actions }) {
           <circle cx="${userXY.x}" cy="${userXY.y}" r="12" class="user-pulse" />
           <circle cx="${userXY.x}" cy="${userXY.y}" r="8" fill="#2563eb" stroke="#ffffff" stroke-width="2.6" filter="url(#pin-shadow)" />
           <circle cx="${userXY.x}" cy="${userXY.y}" r="2.6" fill="#ffffff" />
+          <g transform="translate(${Math.max(24, Math.min(VIEWBOX.width - 24, userXY.x))}, ${Math.max(14, userXY.y - 18)})" filter="url(#pill-shadow)">
+            <rect x="-18" y="-7" width="36" height="13" rx="6.5" fill="#2563eb" stroke="#ffffff" stroke-width="1" />
+            <text x="0" y="2.2" text-anchor="middle" font-size="7.2" font-weight="800" fill="#ffffff">現在地</text>
+          </g>
         </g>
       </svg>
     `;
@@ -1673,52 +1788,75 @@ export function createUI({ attractionsData, distancesData, actions }) {
 
     els.panels.map.innerHTML = `
       <div class="card map-toolbar">
-        <div class="map-toolbar-top">
-          <button type="button" class="btn btn-sm btn-primary" style="flex:1;" data-action="request-gps">
-            📍 GPSで現在地を取得
-          </button>
-          ${
-            activePos
-              ? `<button type="button" class="btn btn-sm btn-secondary" data-action="clear-map-pin">ピン解除</button>`
-              : ''
-          }
+        <div class="map-route-picker">
+          <div class="map-route-row">
+            <span class="map-route-tag is-origin">📍 現在地</span>
+            <select id="map-origin-select" class="select map-quick-select" aria-label="現在地を選択">
+              ${renderMapOriginOptions(state, result, userLabel)}
+            </select>
+            <button type="button" class="btn btn-sm btn-primary map-gps-btn" data-action="request-gps">
+              📍 GPS
+            </button>
+          </div>
+          <div class="map-route-row">
+            <span class="map-route-tag is-dest">🎯 行先</span>
+            <select id="map-dest-select" class="select map-quick-select" aria-label="行先を選択">
+              ${renderMapDestOptions(state, result)}
+            </select>
+            <button type="button" class="btn btn-sm btn-secondary map-mode-pill" data-action="toggle-map-route-mode">
+              ${mapRouteMode === 'timeline' ? '選択ルート' : '全体ルート'}
+            </button>
+          </div>
         </div>
-        <div class="segmented segmented-2" role="group" aria-label="ルート表示モード">
-          <button type="button" class="seg-btn ${mapRouteMode === 'selected' ? 'is-active is-want' : ''}" data-action="set-map-mode" data-mode="selected">選択施設へのルート</button>
-          <button type="button" class="seg-btn ${mapRouteMode === 'timeline' ? 'is-active is-want' : ''}" data-action="set-map-mode" data-mode="timeline">タイムライン全ルート</button>
+        <div class="segmented segmented-2 map-tap-mode-bar" role="group" aria-label="地図タップ時の動作">
+          <button type="button" class="seg-btn ${mapTapMode === 'dest' ? 'is-active is-want' : ''}" data-action="set-map-tap-mode" data-tap-mode="dest">🎯 地図タップで行先を選ぶ</button>
+          <button type="button" class="seg-btn ${mapTapMode === 'origin' ? 'is-active is-origin-mode' : ''}" data-action="set-map-tap-mode" data-tap-mode="origin">📍 地図タップで現在地を置く</button>
         </div>
-        <div class="muted">
-          📍 現在地: <strong>${escapeHtml(userLabel)}</strong> <span class="badge badge-live">${escapeHtml(sourceLabel)}</span><br />
-          地図をタップして現在地ピンを移動 ／ 施設ピンをタップで最短徒歩ルートを表示
+        <div class="map-toolbar-meta">
+          <span class="badge badge-live">${escapeHtml(sourceLabel)}</span>
+          <span class="muted">${mapTapMode === 'origin' ? '地図上をタップすると現在地を置けます' : '指で地図をスクロール＆ピンやリストで行先指定'}</span>
+          ${activePos ? `<button type="button" class="btn btn-sm btn-secondary" style="margin-left:auto;min-height:26px;padding:2px 8px;font-size:0.72rem;" data-action="clear-map-pin">ピン解除</button>` : ''}
         </div>
         ${gpsStatusMsg ? `<div class="map-notice">${escapeHtml(gpsStatusMsg)}</div>` : ''}
       </div>
 
-      <div class="card map-card">
-        <div class="map-top-overlay">
-          <button
-            type="button"
-            class="map-overlay-chip ${showAllMapLabels ? 'is-active' : ''}"
-            data-action="toggle-map-labels"
-          >
-            🏷 全待ち時間 ${showAllMapLabels ? 'ON' : 'OFF'}
-          </button>
-          <button
-            type="button"
-            class="map-overlay-chip ${showMapRestaurants ? 'is-active' : ''}"
-            data-action="toggle-map-restaurants"
-          >
-            🍽 食事ピン ${showMapRestaurants ? 'ON' : 'OFF'}
-          </button>
-        </div>
-        <div class="map-viewport" id="map-viewport">
-          ${svgHtml}
-        </div>
-        <div class="map-zoom-controls">
-          <button type="button" class="map-zoom-btn" data-action="map-center-user" aria-label="現在地を中心に表示">🎯</button>
-          <button type="button" class="map-zoom-btn" data-action="map-zoom-in" aria-label="拡大">＋</button>
-          <button type="button" class="map-zoom-btn" data-action="map-zoom-out" aria-label="縮小">－</button>
-          <button type="button" class="map-zoom-btn" data-action="map-zoom-reset" aria-label="標準倍率">1x</button>
+      <div class="card map-card ${mapTapMode === 'origin' ? 'is-picking-origin' : ''}">
+        ${
+          mapTapMode === 'origin'
+            ? `
+              <div class="map-origin-banner">
+                <span>📍 地図上の現在地をタップしてください（施設ピンもOK）</span>
+                <button type="button" class="btn btn-sm btn-secondary" data-action="set-map-tap-mode" data-tap-mode="dest">戻る</button>
+              </div>
+            `
+            : ''
+        }
+        <div class="map-canvas-wrap">
+          <div class="map-top-overlay">
+            <button
+              type="button"
+              class="map-overlay-chip ${showAllMapLabels ? 'is-active' : ''}"
+              data-action="toggle-map-labels"
+            >
+              🏷 全待ち時間 ${showAllMapLabels ? 'ON' : 'OFF'}
+            </button>
+            <button
+              type="button"
+              class="map-overlay-chip ${showMapRestaurants ? 'is-active' : ''}"
+              data-action="toggle-map-restaurants"
+            >
+              🍽 食事ピン ${showMapRestaurants ? 'ON' : 'OFF'}
+            </button>
+          </div>
+          <div class="map-viewport" id="map-viewport">
+            ${svgHtml}
+          </div>
+          <div class="map-zoom-controls">
+            <button type="button" class="map-zoom-btn" data-action="map-center-user" aria-label="現在地を中心に表示">🎯</button>
+            <button type="button" class="map-zoom-btn" data-action="map-zoom-in" aria-label="拡大">＋</button>
+            <button type="button" class="map-zoom-btn" data-action="map-zoom-out" aria-label="縮小">－</button>
+            <button type="button" class="map-zoom-btn" data-action="map-zoom-reset" aria-label="標準倍率">1x</button>
+          </div>
         </div>
         <div class="map-legend">
           <span class="legend-item"><span class="legend-dot" style="background:#2563eb;"></span>現在地</span>
@@ -1760,6 +1898,14 @@ export function createUI({ attractionsData, distancesData, actions }) {
         </div>
       </div>
     `;
+
+    if (savedScroll) {
+      const nextVp = document.getElementById('map-viewport');
+      if (nextVp) {
+        nextVp.scrollLeft = savedScroll.left;
+        nextVp.scrollTop = savedScroll.top;
+      }
+    }
   }
 
   function renderSettings(state) {
@@ -2097,7 +2243,7 @@ export function createUI({ attractionsData, distancesData, actions }) {
   els.panels.map.addEventListener('pointerdown', (e) => {
     const vp = e.target.closest('#map-viewport');
     if (!vp) return;
-    if (e.target.closest('[data-action]')) return;
+    if (e.target.closest('button, select, input, a')) return;
     dragPan = {
       pointerId: e.pointerId,
       startX: e.clientX,
@@ -2115,7 +2261,7 @@ export function createUI({ attractionsData, distancesData, actions }) {
     if (!dragPan || dragPan.pointerId !== e.pointerId) return;
     const dx = e.clientX - dragPan.startX;
     const dy = e.clientY - dragPan.startY;
-    if (Math.hypot(dx, dy) > 8) {
+    if (Math.hypot(dx, dy) > 10) {
       dragPan.moved = true;
       const vp = document.getElementById('map-viewport');
       if (vp && e.pointerType === 'mouse') {
@@ -2147,9 +2293,40 @@ export function createUI({ attractionsData, distancesData, actions }) {
     }
     const actionEl = e.target.closest('[data-action]');
     if (actionEl) {
-      const { action, attrId, restId, mode } = actionEl.dataset;
+      const { action, attrId, restId, mode, tapMode } = actionEl.dataset;
+      const fromSvg = Boolean(actionEl.closest('#park-svg'));
 
+      if (action === 'set-map-tap-mode' && tapMode) {
+        mapTapMode = tapMode;
+        renderMap(lastState, lastResult);
+        return;
+      }
+      if (action === 'toggle-map-route-mode') {
+        mapRouteMode = mapRouteMode === 'timeline' ? 'selected' : 'timeline';
+        renderMap(lastState, lastResult);
+        return;
+      }
       if (action === 'select-map-attr' && attrId) {
+        if (mapTapMode === 'origin' && fromSvg) {
+          const coord = ATTRACTION_COORDS[attrId];
+          const attr = attractionsById.get(attrId);
+          if (coord && attr) {
+            const xy = latLngToMapXY(coord.lat, coord.lng);
+            mapTapMode = 'dest';
+            actions.setCurrentMapPosition({
+              lat: coord.lat,
+              lng: coord.lng,
+              x: xy.x,
+              y: xy.y,
+              areaId: attr.area,
+              source: 'pin',
+              label: `${attr.name}付近`,
+              accuracyM: null,
+            });
+            showToast(`現在地を${attr.name}付近に設定しました`);
+          }
+          return;
+        }
         selectedMapAttrId = attrId;
         selectedMapRestId = null;
         mapRouteMode = 'selected';
@@ -2157,6 +2334,15 @@ export function createUI({ attractionsData, distancesData, actions }) {
         return;
       }
       if (action === 'select-map-rest' && restId) {
+        if (mapTapMode === 'origin' && fromSvg) {
+          const rest = getRestaurantById(restId);
+          if (rest) {
+            mapTapMode = 'dest';
+            actions.moveToRestaurant(restId);
+            showToast(`現在地を${rest.name}付近に設定しました`);
+          }
+          return;
+        }
         selectedMapRestId = restId;
         selectedMapAttrId = null;
         mapRouteMode = 'selected';
@@ -2189,18 +2375,31 @@ export function createUI({ attractionsData, distancesData, actions }) {
         return;
       }
       if (action === 'map-zoom-in') {
+        const vp = document.getElementById('map-viewport');
+        const cxRatio = vp && vp.scrollWidth ? (vp.scrollLeft + vp.clientWidth / 2) / vp.scrollWidth : 0.5;
+        const cyRatio = vp && vp.scrollHeight ? (vp.scrollTop + vp.clientHeight / 2) / vp.scrollHeight : 0.5;
         mapZoom = Math.min(2.2, Number((mapZoom + 0.4).toFixed(2)));
         renderMap(lastState, lastResult);
-        const isLive = Boolean(lastState?.live.active);
-        const activePos = isLive && lastState?.live.currentPos ? lastState.live.currentPos : null;
-        const baseCenter = AREA_CENTERS[lastResult?.startArea] || AREA_CENTERS.entrance;
-        const xy = activePos ? { x: activePos.x, y: activePos.y } : latLngToMapXY(baseCenter.lat, baseCenter.lng);
-        requestAnimationFrame(() => centerMapOnPoint(xy.x, xy.y));
+        requestAnimationFrame(() => {
+          const nvp = document.getElementById('map-viewport');
+          if (!nvp) return;
+          nvp.scrollLeft = Math.max(0, cxRatio * nvp.scrollWidth - nvp.clientWidth / 2);
+          nvp.scrollTop = Math.max(0, cyRatio * nvp.scrollHeight - nvp.clientHeight / 2);
+        });
         return;
       }
       if (action === 'map-zoom-out') {
+        const vp = document.getElementById('map-viewport');
+        const cxRatio = vp && vp.scrollWidth ? (vp.scrollLeft + vp.clientWidth / 2) / vp.scrollWidth : 0.5;
+        const cyRatio = vp && vp.scrollHeight ? (vp.scrollTop + vp.clientHeight / 2) / vp.scrollHeight : 0.5;
         mapZoom = Math.max(1.0, Number((mapZoom - 0.4).toFixed(2)));
         renderMap(lastState, lastResult);
+        requestAnimationFrame(() => {
+          const nvp = document.getElementById('map-viewport');
+          if (!nvp) return;
+          nvp.scrollLeft = Math.max(0, cxRatio * nvp.scrollWidth - nvp.clientWidth / 2);
+          nvp.scrollTop = Math.max(0, cyRatio * nvp.scrollHeight - nvp.clientHeight / 2);
+        });
         return;
       }
       if (action === 'map-zoom-reset') {
@@ -2302,7 +2501,7 @@ export function createUI({ attractionsData, distancesData, actions }) {
       }
     }
 
-    // SVGマップ背景のタップで任意地点に現在地ピンをドロップ
+    // SVGマップ背景タップ（モード別動作：現在地設置 または 最寄りピン吸着で行先選択）
     const svg = e.target.closest('#park-svg');
     if (svg) {
       const ctm = svg.getScreenCTM?.();
@@ -2313,21 +2512,92 @@ export function createUI({ attractionsData, distancesData, actions }) {
       const svgPt = pt.matrixTransform(ctm.inverse());
       const x = Math.max(20, Math.min(VIEWBOX.width - 20, Number(svgPt.x.toFixed(1))));
       const y = Math.max(20, Math.min(VIEWBOX.height - 20, Number(svgPt.y.toFixed(1))));
-      const { lat, lng } = mapXYToLatLng(x, y);
-      const { areaId } = getNearestArea(lat, lng);
-      const label = getLocationLabel(lat, lng, attractions, areaNames);
-      gpsStatusMsg = '';
-      actions.setCurrentMapPosition({
-        lat,
-        lng,
-        x,
-        y,
-        areaId,
-        source: 'pin',
-        label,
-        accuracyM: null,
-      });
-      showToast(`現在地ピンを「${label}」へ設定しました`);
+
+      if (mapTapMode === 'origin') {
+        const { lat, lng } = mapXYToLatLng(x, y);
+        const { areaId } = getNearestArea(lat, lng);
+        const label = getLocationLabel(lat, lng, attractions, areaNames);
+        gpsStatusMsg = '';
+        mapTapMode = 'dest';
+        actions.setCurrentMapPosition({
+          lat,
+          lng,
+          x,
+          y,
+          areaId,
+          source: 'pin',
+          label,
+          accuracyM: null,
+        });
+        showToast(`現在地を「${label}」に設定しました`);
+        return;
+      }
+
+      const hit = findNearestVisibleMapTarget(x, y, 34);
+      if (hit?.kind === 'attr') {
+        selectedMapAttrId = hit.id;
+        selectedMapRestId = null;
+        mapRouteMode = 'selected';
+        renderMap(lastState, lastResult);
+      } else if (hit?.kind === 'rest') {
+        selectedMapRestId = hit.id;
+        selectedMapAttrId = null;
+        mapRouteMode = 'selected';
+        renderMap(lastState, lastResult);
+      } else {
+        showToast('現在地を動かすには「📍 地図タップで現在地を置く」を選んでください');
+      }
+    }
+  });
+
+  els.panels.map.addEventListener('change', (e) => {
+    const t = e.target;
+    if (t.id === 'map-origin-select') {
+      const val = t.value;
+      mapTapMode = 'dest';
+      if (val.startsWith('area:')) {
+        const areaId = val.slice(5);
+        actions.setCurrentArea(areaId);
+        showToast(`現在地を${areaNames[areaId] || areaId}に設定しました`);
+      } else if (val.startsWith('attr:')) {
+        const attrId = val.slice(5);
+        const coord = ATTRACTION_COORDS[attrId];
+        const attr = attractionsById.get(attrId);
+        if (coord && attr) {
+          const xy = latLngToMapXY(coord.lat, coord.lng);
+          actions.setCurrentMapPosition({
+            lat: coord.lat,
+            lng: coord.lng,
+            x: xy.x,
+            y: xy.y,
+            areaId: attr.area,
+            source: 'pin',
+            label: `${attr.name}付近`,
+            accuracyM: null,
+          });
+          showToast(`現在地を${attr.name}付近に設定しました`);
+        }
+      } else if (val.startsWith('rest:')) {
+        const restId = val.slice(5);
+        const rest = getRestaurantById(restId);
+        if (rest) {
+          actions.moveToRestaurant(restId);
+          showToast(`現在地を${rest.name}付近に設定しました`);
+        }
+      }
+    } else if (t.id === 'map-dest-select') {
+      const val = t.value;
+      if (val.startsWith('attr:')) {
+        selectedMapAttrId = val.slice(5);
+        selectedMapRestId = null;
+        mapRouteMode = 'selected';
+        renderMap(lastState, lastResult);
+      } else if (val.startsWith('rest:')) {
+        selectedMapRestId = val.slice(5);
+        selectedMapAttrId = null;
+        mapRouteMode = 'selected';
+        renderMap(lastState, lastResult);
+      }
     }
   });
 
