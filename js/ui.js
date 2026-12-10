@@ -2435,28 +2435,74 @@ export function createUI({ attractionsData, distancesData, actions }) {
     }
 
     const selectedDestLabel = selectedRest ? selectedRest.name : selectedAttr ? selectedAttr.name : '';
-    const routeStripHtml =
+    const routeListCardHtml =
       mapRouteStops.length > 0
         ? `
-          <div class="map-route-strip">
-            <div class="map-route-strip-head">
+          <div class="card">
+            <div class="section-heading" style="margin-top:0;">
               <span>${result.planStatus?.planMode === 'planned' ? '📋 事前設定の巡回順' : '✨ 推奨巡回順'} (${mapRouteStops.length}件)</span>
-              <span class="muted">タップで案内</span>
+              <button type="button" class="btn btn-sm btn-secondary" data-action="toggle-map-route-mode">
+                ${mapRouteMode === 'timeline' ? '選択ルート表示' : '順路を線で結ぶ'}
+              </button>
             </div>
-            <div class="map-route-chips">
+            <div class="nearby-list">
               ${mapRouteStops
                 .map((st) => {
+                  const isRest = st.kind === 'rest';
                   const isCurSel =
                     (st.kind === 'attr' && selectedMapAttrId === st.id) ||
-                    (st.kind === 'rest' && selectedMapRestId === st.id);
+                    (isRest && selectedMapRestId === st.id);
+                  const tr = calcPreciseTravel({
+                    fromPos: activePos,
+                    fromArea: result.startArea,
+                    toAttrId: isRest ? null : st.id,
+                    toRestId: isRest ? st.id : null,
+                    toArea: st.area,
+                    distancesData,
+                  });
+                  let waitStr = '';
+                  if (isRest) {
+                    const rest = getRestaurantById(st.id);
+                    const rSt = isLive ? state.live.restaurantStatusOverrides?.[st.id] ?? 'open' : 'open';
+                    if (rSt === 'closed') {
+                      waitStr = '案内終了';
+                    } else if (rest) {
+                      const mode = state.settings.plannedRestModes?.[st.id] || getDefaultRestOrderMode(rest);
+                      const wi = getRestaurantWaitInfo(rest, result.startMin + tr.walkMin, state, {
+                        orderMode: mode,
+                        isNearTerm: true,
+                        calibration: result.calibration,
+                      });
+                      waitStr = `待ち約${wi.effectiveWait}分`;
+                    }
+                  } else {
+                    const attr = attractionsById.get(st.id);
+                    const aSt = isLive ? state.live.statusOverrides?.[st.id] ?? 'open' : 'open';
+                    if (aSt === 'suspended') {
+                      waitStr = 'シス調';
+                    } else if (aSt === 'closed') {
+                      waitStr = '案内終了';
+                    } else if (attr) {
+                      const wi = getWaitInfo(attr, result.startMin + tr.walkMin, state, true, result.calibration);
+                      waitStr = `待ち ${wi.effectiveWait}分`;
+                    }
+                  }
+                  const areaLabel = areaNames[st.area] || st.area;
                   return `
                     <button
                       type="button"
-                      class="map-route-chip ${st.kind === 'rest' ? 'is-rest' : ''} ${isCurSel ? 'is-active' : ''}"
-                      data-action="${st.kind === 'attr' ? 'select-map-attr' : 'select-map-rest'}"
-                      data-${st.kind === 'attr' ? 'attr' : 'rest'}-id="${escapeHtml(st.id)}"
+                      class="nearby-item map-route-row-item ${isRest ? 'is-rest' : ''} ${isCurSel ? 'is-selected' : ''}"
+                      data-action="${isRest ? 'select-map-rest' : 'select-map-attr'}"
+                      data-${isRest ? 'rest' : 'attr'}-id="${escapeHtml(st.id)}"
                     >
-                      <strong>${st.orderIdx}</strong>. ${st.kind === 'rest' ? '🍽' : '🎢'} ${escapeHtml(st.shortLabel)}
+                      <div class="map-route-row-left">
+                        <span class="plan-order-num ${isRest ? 'is-rest' : ''}">${st.orderIdx}</span>
+                        <div class="list-item-main">
+                          <div class="list-item-title">${isRest ? '🍽 ' : '🎢 '}${escapeHtml(st.name)}</div>
+                          <div class="list-item-sub">${escapeHtml(waitStr)}${waitStr ? ' ・ ' : ''}${escapeHtml(areaLabel)}</div>
+                        </div>
+                      </div>
+                      <span class="badge badge-want">徒歩${tr.walkMin}分 (${tr.distanceM ?? '-'}m)</span>
                     </button>
                   `;
                 })
@@ -2560,7 +2606,6 @@ export function createUI({ attractionsData, distancesData, actions }) {
             <button type="button" class="map-zoom-btn" data-action="map-zoom-reset" aria-label="標準倍率">${mapZoom <= 1.02 ? '1x' : `${mapZoom.toFixed(1)}x`}</button>
           </div>
         </div>
-        ${routeStripHtml}
         <div class="map-legend">
           <span class="legend-item"><span class="legend-dot" style="background:#2563eb;"></span>現在地</span>
           <span class="legend-item"><span class="legend-dot" style="background:#dc2626;"></span>必須</span>
@@ -2572,6 +2617,8 @@ export function createUI({ attractionsData, distancesData, actions }) {
       </div>
 
       ${selectedDetailHtml}
+
+      ${routeListCardHtml}
 
       <div class="card">
         <h2 class="card-title">現在地から近い希望アトラクション</h2>
