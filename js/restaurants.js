@@ -444,3 +444,19 @@ export function getRestaurantWaitInfo(
     orderMode,
   };
 }
+
+export function isRestPlanToken(token) {
+  return typeof token === 'string' && token.startsWith('rest:');
+}
+
+export function toRestPlanToken(restId) {
+  return `rest:${restId}`;
+}
+
+export function extractRestId(token) {
+  return isRestPlanToken(token) ? token.slice(5) : null;
+}
+
+export function getDefaultRestOrderMode(rest) {
+  return rest?.mobileOrder ? 'mobile_order' : rest?.prioritySeating ? 'priority_seating' : 'standby';
+}

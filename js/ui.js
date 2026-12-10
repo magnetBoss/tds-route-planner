@@ -4,7 +4,15 @@
 import { timeToMin, minToTime, getNowHHMM } from './storage.js';
 import { getWaitInfo, calcPreciseTravel } from './optimizer.js';
 import { TDR_WAITS_URLS, getAttractionStats, predictDpaSelloutMin } from './tdrStats.js';
-import { RESTAURANTS, getRestaurantById, getRestaurantWaitInfo } from './restaurants.js';
+import {
+  RESTAURANTS,
+  getRestaurantById,
+  getRestaurantWaitInfo,
+  isRestPlanToken,
+  extractRestId,
+  toRestPlanToken,
+  getDefaultRestOrderMode,
+} from './restaurants.js';
 import {
   VIEWBOX,
   MAP_DECOR,
@@ -457,32 +465,45 @@ export function createUI({ attractionsData, distancesData, actions }) {
       const upcomingHtml = rem
         .slice(0, 3)
         .map((item) => {
-          const stBadge = item.isDpaReserved
-            ? '<span class="badge badge-dpa">⚡DPA確保</span>'
-            : item.status === 'suspended'
-              ? '<span class="badge badge-suspended">⚠シス調</span>'
-              : item.status === 'closed'
+          const isRest = item.kind === 'rest';
+          const name = isRest ? item.restaurant.name : item.attr.name;
+          const tok = escapeHtml(item.token);
+          let stBadge = '';
+          if (isRest) {
+            const modeTag = ORDER_MODE_LABELS[item.orderMode] || '店頭並び';
+            stBadge =
+              item.status === 'closed'
                 ? '<span class="badge badge-closed">案内終了</span>'
-                : `<span class="badge badge-want">待ち ${item.waitInfo.effectiveWait}分</span>`;
+                : `<span class="badge badge-want">${escapeHtml(modeTag)} 約${item.waitInfo.effectiveWait}分</span>`;
+          } else {
+            stBadge = item.isDpaReserved
+              ? '<span class="badge badge-dpa">⚡DPA確保</span>'
+              : item.status === 'suspended'
+                ? '<span class="badge badge-suspended">⚠シス調</span>'
+                : item.status === 'closed'
+                  ? '<span class="badge badge-closed">案内終了</span>'
+                  : `<span class="badge badge-want">待ち ${item.waitInfo.effectiveWait}分</span>`;
+          }
+          const doneBtn = isLive
+            ? isRest
+              ? `<button type="button" class="btn btn-sm btn-success" data-action="complete-rest-here" data-rest-id="${escapeHtml(item.restaurant.id)}">食事済</button>`
+              : `<button type="button" class="btn btn-sm btn-success" data-action="complete-here" data-attr-id="${escapeHtml(item.attr.id)}">体験済</button>`
+            : '';
           return `
             <div class="list-item" style="background:#ffffff;">
               <div class="list-item-main">
                 <div class="list-item-title">
                   <span class="badge badge-plan">#${item.planOrderIndex}</span>
-                  ${escapeHtml(item.attr.name)}
+                  ${isRest ? '🍽 ' : '🎢 '}${escapeHtml(name)}
                 </div>
                 <div class="list-item-sub">
                   徒歩${item.travel.walkMin}分 ・ ${stBadge}
                 </div>
               </div>
-              ${
-                isLive
-                  ? `<button type="button" class="btn btn-sm btn-success" data-action="complete-here" data-attr-id="${escapeHtml(item.attr.id)}">体験済</button>`
-                  : ''
-              }
+              ${doneBtn}
               ${
                 rem.length > 1
-                  ? `<button type="button" class="btn btn-sm btn-secondary" data-action="plan-defer-attr" data-attr-id="${escapeHtml(item.attr.id)}">後回し</button>`
+                  ? `<button type="button" class="btn btn-sm btn-secondary" data-action="plan-defer-attr" data-attr-id="${tok}">後回し</button>`
                   : ''
               }
             </div>
@@ -614,6 +635,9 @@ export function createUI({ attractionsData, distancesData, actions }) {
                       <button type="button" class="btn btn-sm btn-secondary" data-action="focus-rest-map" data-rest-id="${escapeHtml(restaurant.id)}">
                         地図
                       </button>
+                      <button type="button" class="btn btn-sm btn-secondary" data-action="add-rest-to-plan" data-rest-id="${escapeHtml(restaurant.id)}">
+                        巡回順へ
+                      </button>
                       <button type="button" class="btn btn-sm btn-teal" data-action="quick-add-rest" data-rest-id="${escapeHtml(restaurant.id)}">
                         予定へ
                       </button>
@@ -682,6 +706,7 @@ export function createUI({ attractionsData, distancesData, actions }) {
           <button type="button" class="btn btn-sm btn-secondary" data-action="plan-sort-distance">📍 現在地から近い順</button>
           <button type="button" class="btn btn-sm btn-secondary" data-action="plan-sort-wait">⏱ 空いている順</button>
           <button type="button" class="btn btn-sm btn-secondary" data-action="plan-sort-optimal">✨ AI最適順</button>
+          <button type="button" class="btn btn-sm btn-secondary" data-action="open-map-timeline">🗺 マップで順路表示</button>
           ${tlCanRestore ? '<button type="button" class="btn btn-sm btn-teal" data-action="plan-restore-base">↩ 事前計画へ戻す</button>' : ''}
         </div>
         ${tlSwapHtml}
@@ -690,10 +715,10 @@ export function createUI({ attractionsData, distancesData, actions }) {
             type="search"
             id="tl-add-attr-input"
             class="input combo-input"
-            placeholder="➕ 順番にアトラクションを追加（名前入力）"
+            placeholder="➕ アトラクション・食事のお店を名前で追加（例：アナ雪・ザンビ）"
             autocomplete="off"
             data-selected-label=""
-            aria-label="順番にアトラクションを追加"
+            aria-label="順番に施設・食事を追加"
           />
           <button type="button" class="combo-clear-btn" data-action="clear-combo" data-input-id="tl-add-attr-input" aria-label="検索をクリア">✕</button>
           <div class="combo-menu" id="tl-add-attr-menu" hidden></div>
@@ -786,6 +811,36 @@ export function createUI({ attractionsData, distancesData, actions }) {
                       <div class="tl-meta">
                         ${escapeHtml(areaLabel)} ・ 枠 ${minToTime(item.windowStartMin)}〜${minToTime(item.windowEndMin)} ・ 待ち約${item.waitMin}分
                         ${isProposed ? ` ・ ${minToTime(item.purchasedAtMin)}頃購入推奨 (${formatYen(item.price)} / 約${item.savedMin}分短縮)` : ''}
+                      </div>
+                    </div>
+                  </div>
+                `;
+              }
+
+              if (item.kind === 'planned_dining' && item.restaurant) {
+                const rest = item.restaurant;
+                const areaLabel = areaNames[rest.area] || rest.area;
+                const tok = escapeHtml(item.planToken);
+                const modeLabel = ORDER_MODE_LABELS[item.orderMode] || '店頭並び';
+                const canChangeMode = rest.mobileOrder || rest.prioritySeating;
+                return `
+                  <div class="tl-item">
+                    <div class="tl-time">${startStr}<span class="tl-time-end">〜${endStr}</span></div>
+                    <div class="tl-body kind-fixed_event">
+                      <div class="tl-title">
+                        🍽 ${escapeHtml(rest.name)}
+                        <span class="badge ${item.orderMode === 'standby' ? 'badge-want' : 'badge-live'}">${escapeHtml(modeLabel)}</span>
+                        ${item.planOrderIndex ? `<span class="badge badge-plan">計画 #${item.planOrderIndex}</span>` : ''}
+                      </div>
+                      <div class="tl-meta">
+                        ${escapeHtml(areaLabel)} ・ 待ち約${item.waitMin}分${item.waitInfo?.isLiveOverride ? '(実測)' : '(予測)'}${item.waitInfo?.savedByBookingMin > 0 ? `（店頭より-${item.waitInfo.savedByBookingMin}分）` : ''} ・ 食事目安${rest.mealDurationMin}分
+                      </div>
+                      <div class="tl-reorder-actions">
+                        <button type="button" class="tl-mini-btn" data-action="tl-plan-move" data-attr-id="${tok}" data-dir="up">↑ 前へ</button>
+                        <button type="button" class="tl-mini-btn" data-action="tl-plan-move" data-attr-id="${tok}" data-dir="down">↓ 後へ</button>
+                        <button type="button" class="tl-mini-btn" data-action="tl-plan-move" data-attr-id="${tok}" data-dir="top">🔝 次へ</button>
+                        ${canChangeMode ? `<button type="button" class="tl-mini-btn" data-action="tl-rest-toggle-mode" data-rest-id="${escapeHtml(rest.id)}">🔄 MO/PS切替</button>` : ''}
+                        <button type="button" class="tl-mini-btn is-danger" data-action="tl-plan-remove" data-attr-id="${tok}">✕ 外す</button>
                       </div>
                     </div>
                   </div>
@@ -1662,6 +1717,13 @@ export function createUI({ attractionsData, distancesData, actions }) {
     }
   }
 
+  function getPlanTokenDisplayName(tok) {
+    if (isRestPlanToken(tok)) {
+      return getRestaurantById(extractRestId(tok))?.name || tok;
+    }
+    return attractionsById.get(tok)?.name || tok;
+  }
+
   function buildPlanAddAttrCandidates(state, rawQuery, targetName) {
     const plannedList = state?.settings?.plannedOrder || [];
     const plannedRank = new Map(plannedList.map((id, idx) => [id, idx + 1]));
@@ -1675,7 +1737,7 @@ export function createUI({ attractionsData, distancesData, actions }) {
       if (score >= 0) {
         matches.push({
           score,
-          groupOrder: rank ? 1 : 0,
+          groupOrder: rank ? 2 : 0,
           value: a.id,
           label: a.name,
           icon: rank ? '✅' : '🎢',
@@ -1684,8 +1746,26 @@ export function createUI({ attractionsData, distancesData, actions }) {
         });
       }
     }
+    for (const r of RESTAURANTS) {
+      const areaLabel = areaNames[r.area] || r.area;
+      const tok = toRestPlanToken(r.id);
+      const rank = plannedRank.get(tok);
+      const tags = [r.mobileOrder ? 'MO' : '', r.prioritySeating ? 'PS' : ''].filter(Boolean).join('/');
+      const score = scoreSearchMatch(rawQuery, getRestSearchKeywords(r), [areaLabel, tags, '食事', 'レストラン']);
+      if (score >= 0) {
+        matches.push({
+          score,
+          groupOrder: rank ? 3 : 1,
+          value: tok,
+          label: r.name,
+          icon: rank ? '✅' : '🍽',
+          title: r.name,
+          sub: `${areaLabel} ・ ${rank ? `計画済 #${rank}` : `食事${tags ? ` (${tags})` : ''}`}`,
+        });
+      }
+    }
     matches.sort((a, b) => a.score - b.score || a.groupOrder - b.groupOrder);
-    return renderComboItemsHtml(targetName, matches, '一致するアトラクションが見つかりません');
+    return renderComboItemsHtml(targetName, matches, '一致する施設・お店が見つかりません');
   }
 
   function sameIdOrder(a = [], b = []) {
@@ -1769,19 +1849,92 @@ export function createUI({ attractionsData, distancesData, actions }) {
       topRankMap.set(item.attr.id, idx + 1);
     });
 
-    const timelineOrderMap = new Map();
+    const mapRouteStops = [];
+    const seenMapStopTokens = new Set();
     let orderIdx = 1;
     for (const item of result.timeline) {
       if (
         (item.kind === 'standby' || item.kind === 'acquired_dpa' || item.kind === 'proposed_dpa') &&
         item.attraction
       ) {
-        if (!timelineOrderMap.has(item.attraction.id)) {
-          timelineOrderMap.set(item.attraction.id, orderIdx);
+        const tok = item.attraction.id;
+        if (!seenMapStopTokens.has(tok)) {
+          seenMapStopTokens.add(tok);
+          mapRouteStops.push({
+            kind: 'attr',
+            token: tok,
+            id: item.attraction.id,
+            name: item.attraction.name,
+            shortLabel: ATTRACTION_COORDS[item.attraction.id]?.shortLabel || item.attraction.name,
+            area: item.attraction.area,
+            orderIdx,
+          });
+          orderIdx += 1;
+        }
+      } else if ((item.kind === 'planned_dining' || item.kind === 'fixed_event') && item.restaurant) {
+        const tok = toRestPlanToken(item.restaurant.id);
+        if (!seenMapStopTokens.has(tok)) {
+          seenMapStopTokens.add(tok);
+          mapRouteStops.push({
+            kind: 'rest',
+            token: tok,
+            id: item.restaurant.id,
+            name: item.restaurant.name,
+            shortLabel:
+              RESTAURANT_COORDS[item.restaurant.id]?.shortLabel ||
+              item.restaurant.shortLabel ||
+              item.restaurant.name,
+            area: item.restaurant.area,
+            orderIdx,
+          });
           orderIdx += 1;
         }
       }
     }
+
+    if (result.planStatus?.planMode === 'planned') {
+      for (const tok of state.settings.plannedOrder || []) {
+        if (isLive && (state.live.completedIds || []).includes(tok)) continue;
+        if (seenMapStopTokens.has(tok)) continue;
+        if (isRestPlanToken(tok)) {
+          const rest = getRestaurantById(extractRestId(tok));
+          if (!rest) continue;
+          seenMapStopTokens.add(tok);
+          mapRouteStops.push({
+            kind: 'rest',
+            token: tok,
+            id: rest.id,
+            name: rest.name,
+            shortLabel: RESTAURANT_COORDS[rest.id]?.shortLabel || rest.shortLabel || rest.name,
+            area: rest.area,
+            orderIdx,
+          });
+          orderIdx += 1;
+        } else {
+          const attr = attractionsById.get(tok);
+          if (!attr) continue;
+          seenMapStopTokens.add(tok);
+          mapRouteStops.push({
+            kind: 'attr',
+            token: tok,
+            id: attr.id,
+            name: attr.name,
+            shortLabel: ATTRACTION_COORDS[attr.id]?.shortLabel || attr.name,
+            area: attr.area,
+            orderIdx,
+          });
+          orderIdx += 1;
+        }
+      }
+    }
+
+    const timelineAttrOrderMap = new Map();
+    const timelineRestOrderMap = new Map();
+    for (const stop of mapRouteStops) {
+      if (stop.kind === 'attr') timelineAttrOrderMap.set(stop.id, stop.orderIdx);
+      else timelineRestOrderMap.set(stop.id, stop.orderIdx);
+    }
+    const showRouteStep = mapRouteMode === 'timeline' || result.planStatus?.planMode === 'planned';
 
     // 二重線の舗装歩道ネットワーク
     const junctionXY = new Map();
@@ -1824,13 +1977,32 @@ export function createUI({ attractionsData, distancesData, actions }) {
 
     // ルート線＋中間コールアウトバッジ
     let routeSvg = '';
-    if (mapRouteMode === 'timeline') {
-      const segs = result.timeline
-        .filter((it) => it.kind === 'travel' && Array.isArray(it.travel?.routePoints) && it.travel.routePoints.length >= 2)
-        .map((it) => {
-          const ptsStr = it.travel.routePoints.map((p) => `${p.x},${p.y}`).join(' ');
-          return `<polyline points="${ptsStr}" class="route-line-bg" /><polyline points="${ptsStr}" class="route-line-timeline" />`;
+    if (mapRouteMode === 'timeline' && mapRouteStops.length > 0) {
+      let fromPos = activePos;
+      let fromAttrId = null;
+      let fromRestId = null;
+      let fromArea = result.startArea;
+      const segs = [];
+      for (const stop of mapRouteStops) {
+        const tr = calcPreciseTravel({
+          fromPos,
+          fromAttrId,
+          fromRestId,
+          fromArea,
+          toAttrId: stop.kind === 'attr' ? stop.id : null,
+          toRestId: stop.kind === 'rest' ? stop.id : null,
+          toArea: stop.area,
+          distancesData,
         });
+        if (Array.isArray(tr?.routePoints) && tr.routePoints.length >= 2) {
+          const ptsStr = tr.routePoints.map((p) => `${p.x},${p.y}`).join(' ');
+          segs.push(`<polyline points="${ptsStr}" class="route-line-bg" /><polyline points="${ptsStr}" class="route-line-timeline" />`);
+        }
+        fromPos = null;
+        fromAttrId = stop.kind === 'attr' ? stop.id : null;
+        fromRestId = stop.kind === 'rest' ? stop.id : null;
+        fromArea = stop.area;
+      }
       routeSvg = segs.join('');
     } else if (selectedTravel?.routePoints && selectedTravel.routePoints.length >= 2) {
       const ptsStr = selectedTravel.routePoints.map((p) => `${p.x},${p.y}`).join(' ');
@@ -1866,7 +2038,7 @@ export function createUI({ attractionsData, distancesData, actions }) {
         const status = isLive ? state.live.statusOverrides[attr.id] ?? 'open' : 'open';
         const isSelected = attr.id === selectedMapAttrId;
         const topRank = topRankMap.get(attr.id);
-        const tlOrder = timelineOrderMap.get(attr.id);
+        const tlOrder = timelineAttrOrderMap.get(attr.id);
 
         let fill = '#0e7490'; // want
         if (status === 'suspended') fill = '#d97706';
@@ -1875,12 +2047,12 @@ export function createUI({ attractionsData, distancesData, actions }) {
         else if (priority === 'must') fill = '#dc2626';
         else if (priority === 'skip') fill = '#cbd5e1';
 
-        const r = isSelected ? 12 : topRank ? 10.5 : priority === 'skip' ? 7.5 : 9.5;
+        const r = isSelected ? 12 : topRank || (showRouteStep && tlOrder) ? 10.5 : priority === 'skip' ? 7.5 : 9.5;
         const stroke = isSelected ? '#0f172a' : '#ffffff';
         const strokeW = isSelected ? 2.8 : 2;
 
         let badgeText = '';
-        if (mapRouteMode === 'timeline' && tlOrder) badgeText = String(tlOrder);
+        if (showRouteStep && tlOrder) badgeText = String(tlOrder);
         else if (topRank) badgeText = String(topRank);
         else if (isDone) badgeText = '✓';
         else if (status === 'suspended') badgeText = '!';
@@ -1889,7 +2061,7 @@ export function createUI({ attractionsData, distancesData, actions }) {
           showAllMapLabels ||
           isSelected ||
           Boolean(topRank) ||
-          (mapRouteMode === 'timeline' && Boolean(tlOrder)) ||
+          (showRouteStep && Boolean(tlOrder)) ||
           (priority === 'must' && !isDone);
 
         const waitInfo = getWaitInfo(attr, result.startMin, state, true, result.calibration);
@@ -1940,17 +2112,23 @@ export function createUI({ attractionsData, distancesData, actions }) {
     const scheduledRestIds = new Set(
       (state.fixedEvents || []).map((ev) => ev.restaurantId).filter(Boolean)
     );
+    const plannedRestIds = new Set(
+      (state.settings.plannedOrder || []).filter(isRestPlanToken).map(extractRestId)
+    );
     const restPinsSvg = RESTAURANTS.map((rest) => {
       const coord = RESTAURANT_COORDS[rest.id];
       if (!coord) return '';
       const isSelected = rest.id === selectedMapRestId;
-      const isScheduled = scheduledRestIds.has(rest.id);
+      const restOrder = timelineRestOrderMap.get(rest.id);
+      const hasStepBadge = Boolean(showRouteStep && restOrder);
+      const isScheduled =
+        scheduledRestIds.has(rest.id) || plannedRestIds.has(rest.id) || Boolean(restOrder);
       if (!showMapRestaurants && !isSelected && !isScheduled) return '';
 
       const xy = latLngToMapXY(coord.lat, coord.lng);
       const restStatus = isLive ? state.live.restaurantStatusOverrides?.[rest.id] ?? 'open' : 'open';
       const fill = restStatus === 'closed' ? '#94a3b8' : isSelected ? '#0f2942' : '#ea580c';
-      const r = isSelected ? 11 : isScheduled ? 9.5 : 8.5;
+      const r = isSelected ? 11.5 : hasStepBadge ? 10.5 : isScheduled ? 9.5 : 8.5;
       const stroke = isSelected ? '#38bdf8' : '#ffffff';
       const strokeW = isSelected ? 2.6 : 1.8;
       const waitInfo = getRestaurantWaitInfo(rest, result.startMin, state, {
@@ -1958,8 +2136,9 @@ export function createUI({ attractionsData, distancesData, actions }) {
         isNearTerm: true,
         calibration: result.calibration,
       });
-      const showLabel = isSelected || isScheduled || showAllMapLabels;
-      const labelText = `${coord.shortLabel} ${restStatus === 'open' ? `${waitInfo.standbyWait}分` : '終了'}`;
+      const showLabel = isSelected || isScheduled || hasStepBadge || showAllMapLabels;
+      const labelPrefix = hasStepBadge ? `🍽#${restOrder} ` : '';
+      const labelText = `${labelPrefix}${coord.shortLabel} ${restStatus === 'open' ? `${waitInfo.standbyWait}分` : '終了'}`;
       const pillW = Math.max(58, labelText.length * 7.4 + 12);
       const lx = Math.max(pillW / 2 + 6, Math.min(VIEWBOX.width - pillW / 2 - 6, xy.x + (coord.labelDx ?? 0)));
       const ly = Math.max(14, Math.min(VIEWBOX.height - 14, xy.y + (coord.labelDy ?? 17)));
@@ -1970,7 +2149,7 @@ export function createUI({ attractionsData, distancesData, actions }) {
           ${isSelected ? `<circle cx="${xy.x}" cy="${xy.y}" r="15.5" fill="rgba(234,88,12,0.22)" stroke="#ea580c" stroke-width="1" stroke-dasharray="3 2" />` : ''}
           ${showLabel ? `<line x1="${xy.x}" y1="${xy.y}" x2="${lx}" y2="${ly}" stroke="rgba(124,45,18,0.45)" stroke-width="1" />` : ''}
           <circle cx="${xy.x}" cy="${xy.y}" r="${r}" fill="${fill}" stroke="${stroke}" stroke-width="${strokeW}" filter="url(#pin-shadow)" />
-          <text x="${xy.x}" y="${xy.y + 3}" text-anchor="middle" font-size="8" fill="#ffffff">🍽</text>
+          <text x="${xy.x}" y="${xy.y + (hasStepBadge ? 3.2 : 3)}" text-anchor="middle" font-size="${hasStepBadge ? '9' : '8'}" font-weight="800" fill="#ffffff">${hasStepBadge ? restOrder : '🍽'}</text>
           ${
             showLabel
               ? `
@@ -2241,8 +2420,11 @@ export function createUI({ attractionsData, distancesData, actions }) {
           </div>
           ${viaLabels ? `<div class="muted" style="margin-bottom:8px;">推奨経路: ${escapeHtml(viaLabels)}</div>` : ''}
           <div class="rec-actions">
-            <button type="button" class="btn btn-sm btn-teal" data-action="map-add-rest" data-rest-id="${escapeHtml(selectedRest.id)}">
-              🍽 食事予定に追加
+            <button type="button" class="btn btn-sm btn-teal" data-action="map-add-rest-plan" data-rest-id="${escapeHtml(selectedRest.id)}">
+              📋 巡回順に追加
+            </button>
+            <button type="button" class="btn btn-sm btn-secondary" data-action="map-add-rest" data-rest-id="${escapeHtml(selectedRest.id)}">
+              🍽 時間指定で追加
             </button>
             <button type="button" class="btn btn-sm btn-secondary" data-action="map-move-rest" data-rest-id="${escapeHtml(selectedRest.id)}">
               現在地をここにする
@@ -2253,6 +2435,36 @@ export function createUI({ attractionsData, distancesData, actions }) {
     }
 
     const selectedDestLabel = selectedRest ? selectedRest.name : selectedAttr ? selectedAttr.name : '';
+    const routeStripHtml =
+      mapRouteStops.length > 0
+        ? `
+          <div class="map-route-strip">
+            <div class="map-route-strip-head">
+              <span>${result.planStatus?.planMode === 'planned' ? '📋 事前設定の巡回順' : '✨ 推奨巡回順'} (${mapRouteStops.length}件)</span>
+              <span class="muted">タップで案内</span>
+            </div>
+            <div class="map-route-chips">
+              ${mapRouteStops
+                .map((st) => {
+                  const isCurSel =
+                    (st.kind === 'attr' && selectedMapAttrId === st.id) ||
+                    (st.kind === 'rest' && selectedMapRestId === st.id);
+                  return `
+                    <button
+                      type="button"
+                      class="map-route-chip ${st.kind === 'rest' ? 'is-rest' : ''} ${isCurSel ? 'is-active' : ''}"
+                      data-action="${st.kind === 'attr' ? 'select-map-attr' : 'select-map-rest'}"
+                      data-${st.kind === 'attr' ? 'attr' : 'rest'}-id="${escapeHtml(st.id)}"
+                    >
+                      <strong>${st.orderIdx}</strong>. ${st.kind === 'rest' ? '🍽' : '🎢'} ${escapeHtml(st.shortLabel)}
+                    </button>
+                  `;
+                })
+                .join('')}
+            </div>
+          </div>
+        `
+        : '';
 
     els.panels.map.innerHTML = `
       <div class="card map-toolbar">
@@ -2294,7 +2506,7 @@ export function createUI({ attractionsData, distancesData, actions }) {
               <div class="combo-menu" id="map-dest-menu" hidden></div>
             </div>
             <button type="button" class="btn btn-sm btn-secondary map-mode-pill" data-action="toggle-map-route-mode">
-              ${mapRouteMode === 'timeline' ? '選択ルート' : '全体ルート'}
+              ${mapRouteMode === 'timeline' ? '選択ルート' : '巡回順ルート'}
             </button>
           </div>
         </div>
@@ -2348,6 +2560,7 @@ export function createUI({ attractionsData, distancesData, actions }) {
             <button type="button" class="map-zoom-btn" data-action="map-zoom-reset" aria-label="標準倍率">${mapZoom <= 1.02 ? '1x' : `${mapZoom.toFixed(1)}x`}</button>
           </div>
         </div>
+        ${routeStripHtml}
         <div class="map-legend">
           <span class="legend-item"><span class="legend-dot" style="background:#2563eb;"></span>現在地</span>
           <span class="legend-item"><span class="legend-dot" style="background:#dc2626;"></span>必須</span>
@@ -2618,36 +2831,46 @@ export function createUI({ attractionsData, distancesData, actions }) {
             type="search"
             id="plan-add-attr-input"
             class="input combo-input"
-            placeholder="➕ アトラクションを名前で追加（例：アナ雪・ソアリン）"
+            placeholder="➕ アトラクション・食事のお店を名前で追加（例：アナ雪・アレンデール）"
             autocomplete="off"
             data-selected-label=""
-            aria-label="回る順番にアトラクションを追加"
+            aria-label="回る順番に施設・食事を追加"
           />
           <button type="button" class="combo-clear-btn" data-action="clear-combo" data-input-id="plan-add-attr-input" aria-label="検索をクリア">✕</button>
           <div class="combo-menu" id="plan-add-attr-menu" hidden></div>
         </div>
         ${
           (state.settings.plannedOrder || []).length === 0
-            ? '<p class="muted" style="margin:8px 0 0;">順番リストはまだ空です。「今の推奨順を取り込む」または上の検索から追加してください。</p>'
+            ? '<p class="muted" style="margin:8px 0 0;">順番リストはまだ空です。「今の推奨順を取り込む」または上の検索から施設・レストランを追加してください。</p>'
             : `
               <div class="plan-order-list">
                 ${(state.settings.plannedOrder || [])
-                  .map((id, idx, arr) => {
-                    const attr = attractionsById.get(id);
-                    if (!attr) return '';
-                    const isDone = Boolean(state.live.active && (state.live.completedIds || []).includes(id));
-                    const aid = escapeHtml(id);
+                  .map((tok, idx, arr) => {
+                    const isRest = isRestPlanToken(tok);
+                    const rest = isRest ? getRestaurantById(extractRestId(tok)) : null;
+                    const attr = !isRest ? attractionsById.get(tok) : null;
+                    if (!rest && !attr) return '';
+                    const isDone = Boolean(state.live.active && (state.live.completedIds || []).includes(tok));
+                    const aid = escapeHtml(tok);
+                    const itemTitle = rest ? `🍽 ${rest.name}` : `🎢 ${attr.name}`;
+                    const areaStr = areaNames[rest ? rest.area : attr.area] || (rest ? rest.area : attr.area);
+                    const restMode = rest
+                      ? state.settings.plannedRestModes?.[rest.id] || getDefaultRestOrderMode(rest)
+                      : null;
+                    const canToggleRestMode = Boolean(rest && (rest.mobileOrder || rest.prioritySeating));
                     return `
                       <div class="plan-order-item ${isDone ? 'is-done' : ''}">
                         <span class="plan-order-num">${idx + 1}</span>
                         <div class="list-item-main">
                           <div class="list-item-title">
-                            ${escapeHtml(attr.name)}
+                            ${escapeHtml(itemTitle)}
+                            ${rest && restMode ? `<span class="badge ${restMode === 'standby' ? 'badge-want' : 'badge-live'}">${escapeHtml(ORDER_MODE_LABELS[restMode] || '店頭並び')}</span>` : ''}
                             ${isDone ? '<span class="badge badge-live">済</span>' : ''}
                           </div>
-                          <div class="list-item-sub">${escapeHtml(areaNames[attr.area] || attr.area)}</div>
+                          <div class="list-item-sub">${escapeHtml(areaStr)}${rest ? ` ・ 食事目安${rest.mealDurationMin}分` : ''}</div>
                         </div>
                         <div class="plan-order-btns">
+                          ${canToggleRestMode ? `<button type="button" class="tl-mini-btn" data-action="plan-rest-toggle-mode" data-rest-id="${escapeHtml(rest.id)}">MO/PS</button>` : ''}
                           <button type="button" class="tl-mini-btn" data-action="plan-move" data-attr-id="${aid}" data-dir="up" ${idx === 0 ? 'disabled' : ''}>↑</button>
                           <button type="button" class="tl-mini-btn" data-action="plan-move" data-attr-id="${aid}" data-dir="down" ${idx === arr.length - 1 ? 'disabled' : ''}>↓</button>
                           <button type="button" class="tl-mini-btn" data-action="plan-move" data-attr-id="${aid}" data-dir="top">先頭</button>
@@ -2662,6 +2885,7 @@ export function createUI({ attractionsData, distancesData, actions }) {
                 <button type="button" class="btn btn-sm btn-secondary" data-action="plan-sort-distance">📍 近い順</button>
                 <button type="button" class="btn btn-sm btn-secondary" data-action="plan-sort-wait">⏱ 空いてる順</button>
                 <button type="button" class="btn btn-sm btn-secondary" data-action="plan-sort-optimal">✨ AI最適順</button>
+                <button type="button" class="btn btn-sm btn-secondary" data-action="open-map-timeline">🗺 マップで見る</button>
                 ${
                   (state.settings.basePlannedOrder || []).length > 0 &&
                   !sameIdOrder(state.settings.basePlannedOrder || [], state.settings.plannedOrder || [])
@@ -2830,14 +3054,20 @@ export function createUI({ attractionsData, distancesData, actions }) {
       }
     } else if (action === 'go-timeline-plan') {
       switchTab('timeline');
+    } else if (action === 'complete-rest-here' && restId) {
+      actions.completePlannedRestaurant(restId);
+      const rest = getRestaurantById(restId);
+      showToast(`「${rest?.name || restId}」を食事済みにし現在地を更新しました`);
+    } else if (action === 'add-rest-to-plan' && restId) {
+      const rest = getRestaurantById(restId);
+      actions.addToPlannedOrder(toRestPlanToken(restId));
+      showToast(`「${rest?.name || restId}」を巡回順リストに追加しました`);
     } else if (action === 'promote-to-plan' && attrId) {
       actions.moveInPlannedOrder(attrId, 'top');
-      const attr = attractionsById.get(attrId);
-      showToast(`「${attr?.name || attrId}」を次の順番に入れ替えました`);
+      showToast(`「${getPlanTokenDisplayName(attrId)}」を次の順番に入れ替えました`);
     } else if (action === 'plan-defer-attr' && attrId) {
       actions.moveInPlannedOrder(attrId, 'defer');
-      const attr = attractionsById.get(attrId);
-      showToast(`「${attr?.name || attrId}」を後回しに入れ替えました`);
+      showToast(`「${getPlanTokenDisplayName(attrId)}」を後回しに入れ替えました`);
     }
   });
 
@@ -2845,19 +3075,18 @@ export function createUI({ attractionsData, distancesData, actions }) {
   els.panels.timeline.addEventListener('click', (e) => {
     const comboItem = e.target.closest('.combo-item');
     if (comboItem && comboItem.dataset.comboTarget === 'tl-add-attr') {
-      const attrId = comboItem.dataset.comboValue || '';
-      const attr = attractionsById.get(attrId);
+      const tok = comboItem.dataset.comboValue || '';
       closeAllComboMenus();
-      if (attr) {
-        actions.addToPlannedOrder(attrId);
-        showToast(`「${attr.name}」を回る順番に追加しました`);
+      if (tok) {
+        actions.addToPlannedOrder(tok);
+        showToast(`「${getPlanTokenDisplayName(tok)}」を回る順番に追加しました`);
       }
       return;
     }
 
     const btn = e.target.closest('[data-action]');
     if (!btn) return;
-    const { action, attrId, dir, mode, inputId } = btn.dataset;
+    const { action, attrId, restId, dir, mode, inputId } = btn.dataset;
 
     if (action === 'clear-combo' && inputId === 'tl-add-attr-input') {
       const inp = document.getElementById('tl-add-attr-input');
@@ -2869,6 +3098,15 @@ export function createUI({ attractionsData, distancesData, actions }) {
     } else if (action === 'set-plan-mode' && mode) {
       actions.setPlanMode(mode);
       showToast(mode === 'planned' ? '事前設定順（カスタム入替）で表示中' : 'AIおまかせ最適順で表示中');
+    } else if (action === 'open-map-timeline') {
+      mapRouteMode = 'timeline';
+      switchTab('map');
+      renderMap(lastState, lastResult);
+    } else if (action === 'tl-rest-toggle-mode' && restId) {
+      const res = actions.togglePlannedRestOrderMode(restId);
+      if (res.ok) {
+        showToast(`利用方法を「${ORDER_MODE_LABELS[res.mode] || res.mode}」に切り替えました`);
+      }
     } else if (action === 'plan-sort-distance') {
       actions.reorderPlannedByDistance();
       showToast('現在地から近い順に並べ替えました');
@@ -2883,8 +3121,7 @@ export function createUI({ attractionsData, distancesData, actions }) {
       showToast(res.ok ? '事前の計画順に戻しました' : '事前計画が保存されていません');
     } else if (action === 'promote-to-plan' && attrId) {
       actions.moveInPlannedOrder(attrId, 'top');
-      const attr = attractionsById.get(attrId);
-      showToast(`「${attr?.name || attrId}」を次の順番に入れ替えました`);
+      showToast(`「${getPlanTokenDisplayName(attrId)}」を次の順番に入れ替えました`);
     } else if (action === 'tl-plan-move' && attrId && dir) {
       actions.moveInPlannedOrder(attrId, dir);
       showToast('回る順番を入れ替えました');
@@ -3274,6 +3511,12 @@ export function createUI({ attractionsData, distancesData, actions }) {
         }
         return;
       }
+      if (action === 'map-add-rest-plan' && restId) {
+        const rest = getRestaurantById(restId);
+        actions.addToPlannedOrder(toRestPlanToken(restId));
+        showToast(`「${rest?.name || restId}」を巡回順リストに追加しました`);
+        return;
+      }
       if (action === 'request-gps') {
         if (!navigator.geolocation) {
           gpsStatusMsg = 'このブラウザはGPS位置情報に対応していません。地図をタップして現在地を指定できます。';
@@ -3565,19 +3808,18 @@ export function createUI({ attractionsData, distancesData, actions }) {
       return;
     }
     if (comboItem && comboItem.dataset.comboTarget === 'plan-add-attr') {
-      const attrId = comboItem.dataset.comboValue ?? '';
-      const attr = attractionsById.get(attrId);
+      const tok = comboItem.dataset.comboValue ?? '';
       closeAllComboMenus();
-      if (attr) {
-        actions.addToPlannedOrder(attrId);
-        showToast(`「${attr.name}」を順番リストに追加しました`);
+      if (tok) {
+        actions.addToPlannedOrder(tok);
+        showToast(`「${getPlanTokenDisplayName(tok)}」を順番リストに追加しました`);
       }
       return;
     }
 
     const btn = e.target.closest('[data-action]');
     if (!btn) return;
-    const { action, attrId, priority, mult, weather, eventId, inputId, dir, mode } = btn.dataset;
+    const { action, attrId, restId, priority, mult, weather, eventId, inputId, dir, mode } = btn.dataset;
 
     if (action === 'clear-combo' && inputId === 'ev-restaurant-input') {
       const hiddenEl = document.getElementById('ev-restaurant');
@@ -3642,6 +3884,19 @@ export function createUI({ attractionsData, distancesData, actions }) {
     if (action === 'plan-sort-optimal') {
       actions.reorderPlannedByOptimal();
       showToast('AI最適順に並べ替えました');
+      return;
+    }
+    if (action === 'plan-rest-toggle-mode' && restId) {
+      const res = actions.togglePlannedRestOrderMode(restId);
+      if (res.ok) {
+        showToast(`利用方法を「${ORDER_MODE_LABELS[res.mode] || res.mode}」に切り替えました`);
+      }
+      return;
+    }
+    if (action === 'open-map-timeline') {
+      mapRouteMode = 'timeline';
+      switchTab('map');
+      renderMap(lastState, lastResult);
       return;
     }
     if (action === 'plan-restore-base') {

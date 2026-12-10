@@ -4,7 +4,15 @@
 import { timeToMin, minToTime } from './storage.js';
 import { getAttractionStats, predictDpaSelloutMin } from './tdrStats.js';
 import { findShortestRoute } from './parkMap.js';
-import { RESTAURANTS, getRestaurantById, getRestaurantWaitInfo } from './restaurants.js';
+import {
+  RESTAURANTS,
+  RESTAURANTS_BY_ID,
+  getRestaurantById,
+  getRestaurantWaitInfo,
+  isRestPlanToken,
+  extractRestId,
+  getDefaultRestOrderMode,
+} from './restaurants.js';
 
 const DPA_WAIT_MIN = 10;
 const MIN_DPA_PRICE = 1500;
@@ -756,7 +764,9 @@ export function optimize(state, attractionsData, distancesData, options = {}) {
 
   const effectivePlanMode = options.overridePlanMode || state.settings.planMode;
   const rawPlanned = Array.isArray(state.settings.plannedOrder)
-    ? state.settings.plannedOrder.filter((id) => attractionsById.has(id))
+    ? state.settings.plannedOrder.filter(
+        (tok) => attractionsById.has(tok) || (isRestPlanToken(tok) && RESTAURANTS_BY_ID.has(extractRestId(tok)))
+      )
     : [];
   const isPlannedMode = effectivePlanMode === 'planned' && rawPlanned.length > 0;
   const plannedIndexMap = new Map(rawPlanned.map((id, idx) => [id, idx]));
@@ -1055,32 +1065,124 @@ export function optimize(state, attractionsData, distancesData, options = {}) {
       enableLookahead: true,
     });
 
+    let chosenPlannedStop = null;
+    let firstPendingToken = null;
+    if (isPlannedMode) {
+      for (const pid of rawPlanned) {
+        if (isRestPlanToken(pid)) {
+          if (visited.has(pid)) continue;
+          const restId = extractRestId(pid);
+          const rest = getRestaurantById(restId);
+          const rSt = rest && isLive ? state.live.restaurantStatusOverrides?.[restId] ?? 'open' : 'open';
+          if (!rest || rSt === 'closed') continue;
+          if (!firstPendingToken) firstPendingToken = pid;
+
+          const travel = calcPreciseTravel({
+            fromPos: curPos,
+            fromAttrId: curAttrId,
+            fromRestId: curRestId,
+            fromArea: curArea,
+            toRestId: rest.id,
+            toArea: rest.area,
+            distancesData,
+          });
+          const arrivalMin = t + travel.totalMin;
+          if (arrivalMin >= endMin) continue;
+
+          const orderMode = state.settings.plannedRestModes?.[rest.id] || getDefaultRestOrderMode(rest);
+          const waitInfo = getRestaurantWaitInfo(rest, arrivalMin, state, {
+            orderMode,
+            isNearTerm: arrivalMin - startMin <= NEAR_TERM_WINDOW_MIN,
+            calibration,
+          });
+          const finishMin = Math.min(endMin, arrivalMin + waitInfo.effectiveWait + (rest.mealDurationMin || 35));
+          if (nextAnchor) {
+            const travelAfter = calcPreciseTravel({
+              fromRestId: rest.id,
+              fromArea: rest.area,
+              toAttrId: nextAnchor.attraction?.id || null,
+              toRestId: nextAnchor.restaurant?.id || null,
+              toArea: nextAnchor.area,
+              distancesData,
+            });
+            if (finishMin + travelAfter.totalMin > nextAnchor.startMin) continue;
+          }
+
+          chosenPlannedStop = {
+            kind: 'rest',
+            pid,
+            rest,
+            orderMode,
+            travel,
+            arrivalMin,
+            finishMin,
+            waitInfo,
+          };
+          break;
+        } else {
+          if (visited.has(pid) || reservedDpaAttrIds.has(pid)) continue;
+          const pAttr = attractionsById.get(pid);
+          const pSt = pAttr && isLive ? state.live.statusOverrides?.[pid] ?? 'open' : 'open';
+          if (pAttr && pSt === 'open' && !firstPendingToken) {
+            firstPendingToken = pid;
+          }
+          const found = cands.find((c) => c.attr.id === pid);
+          if (found) {
+            chosenPlannedStop = { kind: 'attr', pid, cand: found };
+            break;
+          }
+        }
+      }
+    }
+
+    if (chosenPlannedStop?.kind === 'rest') {
+      const s = chosenPlannedStop;
+      if (s.travel.totalMin > 0 || (s.travel.distanceM ?? 0) >= 35) {
+        timeline.push({
+          kind: 'travel',
+          startMin: t,
+          endMin: s.arrivalMin,
+          travel: s.travel,
+          fromArea: curArea,
+          toArea: s.rest.area,
+          toRestId: s.rest.id,
+          toLabel: s.rest.name,
+        });
+      }
+      const reasonTag =
+        s.pid === firstPendingToken ? '📋 事前計画の順番' : '📋 計画順（空き枠/休止回避）';
+      timeline.push({
+        kind: 'planned_dining',
+        startMin: s.arrivalMin,
+        endMin: s.finishMin,
+        restaurant: s.rest,
+        planToken: s.pid,
+        planOrderIndex: plannedIndexMap.has(s.pid) ? plannedIndexMap.get(s.pid) + 1 : null,
+        orderMode: s.orderMode,
+        waitMin: s.waitInfo.effectiveWait,
+        waitInfo: s.waitInfo,
+        reasons: [reasonTag],
+      });
+      visited.add(s.pid);
+      t = s.finishMin;
+      curArea = s.rest.area;
+      curPos = null;
+      curAttrId = null;
+      curRestId = s.rest.id;
+      continue;
+    }
+
     if (cands.length > 0) {
       let best = cands[0];
       let extraReason = '';
       if (isPlannedMode) {
-        let chosenPlanned = null;
-        let firstPendingPlannedId = null;
-        for (const pid of rawPlanned) {
-          if (visited.has(pid) || reservedDpaAttrIds.has(pid)) continue;
-          const pAttr = attractionsById.get(pid);
-          const pSt = pAttr && isLive ? state.live.statusOverrides?.[pid] ?? 'open' : 'open';
-          if (pAttr && pSt === 'open' && !firstPendingPlannedId) {
-            firstPendingPlannedId = pid;
-          }
-          const found = cands.find((c) => c.attr.id === pid);
-          if (found) {
-            chosenPlanned = found;
-            break;
-          }
-        }
-        if (chosenPlanned) {
-          best = chosenPlanned;
+        if (chosenPlannedStop?.kind === 'attr') {
+          best = chosenPlannedStop.cand;
           extraReason =
-            chosenPlanned.attr.id === firstPendingPlannedId
+            chosenPlannedStop.pid === firstPendingToken
               ? '📋 事前計画の順番'
               : '📋 計画順（空き枠/休止回避）';
-        } else if (firstPendingPlannedId) {
+        } else if (firstPendingToken) {
           extraReason = '⏱ 次の予定前の空き時間で体験';
         }
       }
@@ -1235,7 +1337,7 @@ export function optimize(state, attractionsData, distancesData, options = {}) {
     } else if (item.kind === 'standby' || item.kind === 'acquired_dpa' || item.kind === 'proposed_dpa') {
       attractionWaitMin += item.waitMin;
       plannedRidesCount += 1;
-    } else if (item.kind === 'fixed_event' && item.restaurant) {
+    } else if ((item.kind === 'fixed_event' || item.kind === 'planned_dining') && item.restaurant) {
       restaurantWaitMin += item.waitMin || 0;
     }
   }
@@ -1330,12 +1432,43 @@ export function optimize(state, attractionsData, distancesData, options = {}) {
   }));
 
   const remainingPlanned = rawPlanned
-    .filter((id) => !visitedInitial.has(id))
-    .map((id) => {
-      const attr = attractionsById.get(id);
+    .filter((tok) => !visitedInitial.has(tok))
+    .map((tok) => {
+      const planOrderIndex = (plannedIndexMap.get(tok) ?? 0) + 1;
+      if (isRestPlanToken(tok)) {
+        const restId = extractRestId(tok);
+        const rest = getRestaurantById(restId);
+        if (!rest) return null;
+        const status = isLive ? state.live.restaurantStatusOverrides?.[restId] ?? 'open' : 'open';
+        const travel = calcPreciseTravel({
+          fromPos: startPos,
+          fromArea: startArea,
+          toRestId: rest.id,
+          toArea: rest.area,
+          distancesData,
+        });
+        const orderMode = state.settings.plannedRestModes?.[rest.id] || getDefaultRestOrderMode(rest);
+        const waitInfo = getRestaurantWaitInfo(rest, startMin + travel.walkMin, state, {
+          orderMode,
+          isNearTerm: true,
+          calibration,
+        });
+        return {
+          kind: 'rest',
+          token: tok,
+          restaurant: rest,
+          orderMode,
+          status,
+          isDpaReserved: false,
+          travel,
+          waitInfo,
+          planOrderIndex,
+        };
+      }
+      const attr = attractionsById.get(tok);
       if (!attr) return null;
-      const status = isLive ? state.live.statusOverrides?.[id] ?? 'open' : 'open';
-      const isDpaReserved = reservedDpaAttrIds.has(id);
+      const status = isLive ? state.live.statusOverrides?.[tok] ?? 'open' : 'open';
+      const isDpaReserved = reservedDpaAttrIds.has(tok);
       const travel = calcPreciseTravel({
         fromPos: startPos,
         fromArea: startArea,
@@ -1345,33 +1478,41 @@ export function optimize(state, attractionsData, distancesData, options = {}) {
       });
       const waitInfo = getWaitInfo(attr, startMin + travel.walkMin, state, true, calibration);
       return {
+        kind: 'attr',
+        token: tok,
         attr,
         status,
         isDpaReserved,
         travel,
         waitInfo,
-        planOrderIndex: (plannedIndexMap.get(id) ?? 0) + 1,
+        planOrderIndex,
       };
     })
     .filter(Boolean);
 
   const nextPlanned = remainingPlanned.find((r) => !r.isDpaReserved) || remainingPlanned[0] || null;
   let swapSuggestion = null;
-  if (isPlannedMode && nextPlanned && top3.length > 0 && top3[0].attr.id !== nextPlanned.attr.id) {
+  if (isPlannedMode && nextPlanned && top3.length > 0) {
     const rec = top3[0];
     let reason = '';
-    if (nextPlanned.status !== 'open') {
-      reason = `「${nextPlanned.attr.name}」は現在${nextPlanned.status === 'suspended' ? 'システム調整中' : '案内終了'}のため、先に「${rec.attr.name}」へ入れ替えるのがおすすめです`;
-    } else if (nextPlanned.waitInfo.effectiveWait - rec.waitInfo.effectiveWait >= 20) {
-      const saved = nextPlanned.waitInfo.effectiveWait - rec.waitInfo.effectiveWait;
-      reason = `「${nextPlanned.attr.name}」が混雑（${nextPlanned.waitInfo.effectiveWait}分）しているため、「${rec.attr.name}」（${rec.waitInfo.effectiveWait}分・徒歩${rec.travel.walkMin}分）を先に回ると待ち時間を約${saved}分短縮できます`;
-    } else if (
-      rec.travel.walkMin + 6 <= nextPlanned.travel.walkMin &&
-      rec.waitInfo.effectiveWait <= nextPlanned.waitInfo.effectiveWait + 5
-    ) {
-      reason = `現在地から「${rec.attr.name}」の方が近い（徒歩${rec.travel.walkMin}分 vs ${nextPlanned.travel.walkMin}分）ため、先に回るのが効率的です`;
-    } else if (rec.waitInfo.isLiveOverride && rec.waitInfo.waitDiff >= 15) {
-      reason = `「${rec.attr.name}」が通常より${rec.waitInfo.waitDiff}分空いている狙い目のため、先に組み込むのがおすすめです`;
+    if (nextPlanned.kind === 'rest') {
+      if (nextPlanned.status !== 'open') {
+        reason = `「${nextPlanned.restaurant.name}」は案内終了のため、先に「${rec.attr.name}」へ入れ替えるのがおすすめです`;
+      }
+    } else if (rec.attr.id !== nextPlanned.attr.id) {
+      if (nextPlanned.status !== 'open') {
+        reason = `「${nextPlanned.attr.name}」は現在${nextPlanned.status === 'suspended' ? 'システム調整中' : '案内終了'}のため、先に「${rec.attr.name}」へ入れ替えるのがおすすめです`;
+      } else if (nextPlanned.waitInfo.effectiveWait - rec.waitInfo.effectiveWait >= 20) {
+        const saved = nextPlanned.waitInfo.effectiveWait - rec.waitInfo.effectiveWait;
+        reason = `「${nextPlanned.attr.name}」が混雑（${nextPlanned.waitInfo.effectiveWait}分）しているため、「${rec.attr.name}」（${rec.waitInfo.effectiveWait}分・徒歩${rec.travel.walkMin}分）を先に回ると待ち時間を約${saved}分短縮できます`;
+      } else if (
+        rec.travel.walkMin + 6 <= nextPlanned.travel.walkMin &&
+        rec.waitInfo.effectiveWait <= nextPlanned.waitInfo.effectiveWait + 5
+      ) {
+        reason = `現在地から「${rec.attr.name}」の方が近い（徒歩${rec.travel.walkMin}分 vs ${nextPlanned.travel.walkMin}分）ため、先に回るのが効率的です`;
+      } else if (rec.waitInfo.isLiveOverride && rec.waitInfo.waitDiff >= 15) {
+        reason = `「${rec.attr.name}」が通常より${rec.waitInfo.waitDiff}分空いている狙い目のため、先に組み込むのがおすすめです`;
+      }
     }
     if (reason) {
       swapSuggestion = {

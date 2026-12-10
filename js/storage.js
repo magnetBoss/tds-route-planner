@@ -1,6 +1,7 @@
 /**
  * localStorageによる状態管理・時刻ユーティリティ
  */
+import { RESTAURANTS_BY_ID, isRestPlanToken, extractRestId } from './restaurants.js';
 
 export const STORAGE_KEY = 'tds_planner_state_v1';
 
@@ -30,6 +31,15 @@ export const DEFAULT_SINGLE_RIDER_IDS = [
 const VALID_PRIORITIES = new Set(['must', 'want', 'skip']);
 const VALID_STATUSES = new Set(['open', 'suspended', 'closed']);
 const VALID_EVENT_CATEGORIES = new Set(['restaurant', 'show', 'break', 'other']);
+const VALID_ORDER_MODES = new Set(['standby', 'mobile_order', 'priority_seating']);
+
+function isValidPlanToken(token, validAttrIds) {
+  if (validAttrIds.has(token)) return true;
+  if (isRestPlanToken(token)) {
+    return RESTAURANTS_BY_ID.has(extractRestId(token));
+  }
+  return false;
+}
 
 /**
  * "HH:MM" を深夜0時からの経過分に変換する
@@ -99,6 +109,7 @@ export function createDefaultState(attractions = []) {
       planMode: 'auto',
       plannedOrder: [],
       basePlannedOrder: [],
+      plannedRestModes: {},
     },
     fixedEvents: [],
     live: {
@@ -195,13 +206,20 @@ export function loadState(attractions, areaNames = {}) {
 
     if (Array.isArray(s.plannedOrder)) {
       base.settings.plannedOrder = [
-        ...new Set(s.plannedOrder.filter((id) => validIds.has(id))),
+        ...new Set(s.plannedOrder.filter((id) => isValidPlanToken(id, validIds))),
       ];
     }
     if (Array.isArray(s.basePlannedOrder)) {
       base.settings.basePlannedOrder = [
-        ...new Set(s.basePlannedOrder.filter((id) => validIds.has(id))),
+        ...new Set(s.basePlannedOrder.filter((id) => isValidPlanToken(id, validIds))),
       ];
+    }
+    if (s.plannedRestModes && typeof s.plannedRestModes === 'object') {
+      for (const [rid, mode] of Object.entries(s.plannedRestModes)) {
+        if (RESTAURANTS_BY_ID.has(rid) && VALID_ORDER_MODES.has(mode)) {
+          base.settings.plannedRestModes[rid] = mode;
+        }
+      }
     }
     base.settings.planMode =
       s.planMode === 'planned' && base.settings.plannedOrder.length > 0 ? 'planned' : 'auto';
@@ -240,7 +258,7 @@ export function loadState(attractions, areaNames = {}) {
         : 'entrance';
 
     if (Array.isArray(l.completedIds)) {
-      base.live.completedIds = [...new Set(l.completedIds.filter((id) => validIds.has(id)))];
+      base.live.completedIds = [...new Set(l.completedIds.filter((id) => isValidPlanToken(id, validIds)))];
     }
 
     if (l.waitOverrides && typeof l.waitOverrides === 'object') {

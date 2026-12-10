@@ -16,7 +16,16 @@ import {
 import { optimize, calcPreciseTravel, getWaitInfo } from './optimizer.js';
 import { parseBulkLiveInput } from './tdrStats.js';
 import { ATTRACTION_COORDS, RESTAURANT_COORDS, latLngToMapXY } from './parkMap.js';
-import { RESTAURANTS, getRestaurantById } from './restaurants.js';
+import {
+  RESTAURANTS,
+  RESTAURANTS_BY_ID,
+  getRestaurantById,
+  getRestaurantWaitInfo,
+  isRestPlanToken,
+  extractRestId,
+  toRestPlanToken,
+  getDefaultRestOrderMode,
+} from './restaurants.js';
 import { createUI } from './ui.js';
 
 async function bootstrap() {
@@ -52,6 +61,8 @@ async function bootstrap() {
 
   const attractions = attractionsData.attractions || [];
   const validAttrIds = new Set(attractions.map((a) => a.id));
+  const isValidPlanToken = (tok) =>
+    validAttrIds.has(tok) || (isRestPlanToken(tok) && RESTAURANTS_BY_ID.has(extractRestId(tok)));
   let state = loadState(attractions, distancesData.area_names);
   let ui = null;
 
@@ -521,19 +532,19 @@ async function bootstrap() {
       commit();
     },
 
-    addToPlannedOrder(attrId, { toFront = false } = {}) {
-      if (!validAttrIds.has(attrId)) return;
-      if ((state.settings.priorities[attrId] ?? 'want') === 'skip') {
-        state.settings.priorities[attrId] = 'want';
+    addToPlannedOrder(token, { toFront = false } = {}) {
+      if (!isValidPlanToken(token)) return;
+      if (!isRestPlanToken(token) && (state.settings.priorities[token] ?? 'want') === 'skip') {
+        state.settings.priorities[token] = 'want';
       }
-      const list = (state.settings.plannedOrder || []).filter((id) => id !== attrId);
+      const list = (state.settings.plannedOrder || []).filter((id) => id !== token);
       if (toFront) {
         const completedSet = new Set(state.live.active ? state.live.completedIds || [] : []);
         const insertIdx = list.findIndex((id) => !completedSet.has(id));
-        if (insertIdx === -1) list.push(attrId);
-        else list.splice(insertIdx, 0, attrId);
+        if (insertIdx === -1) list.push(token);
+        else list.splice(insertIdx, 0, token);
       } else {
-        list.push(attrId);
+        list.push(token);
       }
       state.settings.plannedOrder = list;
       state.settings.planMode = 'planned';
@@ -541,8 +552,8 @@ async function bootstrap() {
       commit();
     },
 
-    removeFromPlannedOrder(attrId) {
-      state.settings.plannedOrder = (state.settings.plannedOrder || []).filter((id) => id !== attrId);
+    removeFromPlannedOrder(token) {
+      state.settings.plannedOrder = (state.settings.plannedOrder || []).filter((id) => id !== token);
       if (state.settings.plannedOrder.length === 0) {
         state.settings.planMode = 'auto';
       }
@@ -550,21 +561,21 @@ async function bootstrap() {
       commit();
     },
 
-    moveInPlannedOrder(attrId, direction) {
-      if (!validAttrIds.has(attrId)) return;
+    moveInPlannedOrder(token, direction) {
+      if (!isValidPlanToken(token)) return;
       if (state.settings.planMode !== 'planned' || !(state.settings.plannedOrder || []).length) {
         ensureSeededPlannedOrder();
       }
-      if ((state.settings.priorities[attrId] ?? 'want') === 'skip') {
-        state.settings.priorities[attrId] = 'want';
+      if (!isRestPlanToken(token) && (state.settings.priorities[token] ?? 'want') === 'skip') {
+        state.settings.priorities[token] = 'want';
       }
       const list = [...(state.settings.plannedOrder || [])];
-      if (!list.includes(attrId)) list.push(attrId);
+      if (!list.includes(token)) list.push(token);
 
       const completedSet = new Set(state.live.active ? state.live.completedIds || [] : []);
       const completed = list.filter((id) => completedSet.has(id));
       const active = list.filter((id) => !completedSet.has(id));
-      const idx = active.indexOf(attrId);
+      const idx = active.indexOf(token);
       if (idx >= 0) {
         if (direction === 'up' && idx > 0) {
           [active[idx - 1], active[idx]] = [active[idx], active[idx - 1]];
@@ -572,16 +583,57 @@ async function bootstrap() {
           [active[idx], active[idx + 1]] = [active[idx + 1], active[idx]];
         } else if (direction === 'top') {
           active.splice(idx, 1);
-          active.unshift(attrId);
+          active.unshift(token);
         } else if (direction === 'defer') {
           const targetIdx = Math.min(active.length - 1, idx + 2);
           active.splice(idx, 1);
-          active.splice(targetIdx, 0, attrId);
+          active.splice(targetIdx, 0, token);
         }
       }
       state.settings.plannedOrder = [...completed, ...active];
       state.settings.planMode = 'planned';
       syncBaseOrderIfPrePlan();
+      commit();
+    },
+
+    togglePlannedRestOrderMode(restId) {
+      const rest = getRestaurantById(restId);
+      if (!rest) return { ok: false };
+      const modes = [];
+      if (rest.mobileOrder) modes.push('mobile_order');
+      if (rest.prioritySeating) modes.push('priority_seating');
+      modes.push('standby');
+      if (!state.settings.plannedRestModes || typeof state.settings.plannedRestModes !== 'object') {
+        state.settings.plannedRestModes = {};
+      }
+      const current = state.settings.plannedRestModes[restId] || getDefaultRestOrderMode(rest);
+      const next = modes[(modes.indexOf(current) + 1) % modes.length];
+      state.settings.plannedRestModes[restId] = next;
+      commit();
+      return { ok: true, mode: next };
+    },
+
+    completePlannedRestaurant(restId) {
+      ensureLiveActiveOnEdit();
+      const rest = getRestaurantById(restId);
+      if (!rest) return;
+      const token = toRestPlanToken(restId);
+      if (!state.live.completedIds.includes(token)) {
+        state.live.completedIds.push(token);
+      }
+      state.live.currentArea = rest.area;
+      const coord = RESTAURANT_COORDS[restId];
+      if (coord) {
+        state.live.currentPos = {
+          lat: coord.lat,
+          lng: coord.lng,
+          x: coord.x,
+          y: coord.y,
+          source: 'pin',
+          label: `${rest.name}付近`,
+          accuracyM: null,
+        };
+      }
       commit();
     },
 
@@ -617,20 +669,26 @@ async function bootstrap() {
       let curPos = state.live.active && state.live.currentPos ? state.live.currentPos : null;
       let curArea = state.live.active ? state.live.currentArea || 'entrance' : 'entrance';
       let curAttrId = null;
+      let curRestId = null;
       const ordered = [];
 
       while (pool.length > 0) {
         let bestIdx = 0;
         let bestMin = Infinity;
         for (let i = 0; i < pool.length; i += 1) {
-          const attr = attractions.find((a) => a.id === pool[i]);
-          if (!attr) continue;
+          const tok = pool[i];
+          const isRest = isRestPlanToken(tok);
+          const rest = isRest ? getRestaurantById(extractRestId(tok)) : null;
+          const attr = !isRest ? attractions.find((a) => a.id === tok) : null;
+          if (!rest && !attr) continue;
           const tr = calcPreciseTravel({
             fromPos: curPos,
             fromAttrId: curAttrId,
+            fromRestId: curRestId,
             fromArea: curArea,
-            toAttrId: attr.id,
-            toArea: attr.area,
+            toAttrId: attr?.id || null,
+            toRestId: rest?.id || null,
+            toArea: rest?.area || attr.area,
             distancesData,
           });
           if (tr.walkMin < bestMin) {
@@ -638,13 +696,24 @@ async function bootstrap() {
             bestIdx = i;
           }
         }
-        const [pickedId] = pool.splice(bestIdx, 1);
-        ordered.push(pickedId);
-        const pickedAttr = attractions.find((a) => a.id === pickedId);
-        if (pickedAttr) {
-          curArea = pickedAttr.area;
-          curAttrId = pickedAttr.id;
-          curPos = null;
+        const [pickedTok] = pool.splice(bestIdx, 1);
+        ordered.push(pickedTok);
+        if (isRestPlanToken(pickedTok)) {
+          const r = getRestaurantById(extractRestId(pickedTok));
+          if (r) {
+            curArea = r.area;
+            curRestId = r.id;
+            curAttrId = null;
+            curPos = null;
+          }
+        } else {
+          const a = attractions.find((x) => x.id === pickedTok);
+          if (a) {
+            curArea = a.area;
+            curAttrId = a.id;
+            curRestId = null;
+            curPos = null;
+          }
         }
       }
 
@@ -661,17 +730,32 @@ async function bootstrap() {
       const completed = (state.settings.plannedOrder || []).filter((id) => completedSet.has(id));
       const remaining = (state.settings.plannedOrder || []).filter((id) => !completedSet.has(id));
 
-      remaining.sort((idA, idB) => {
-        const a = attractions.find((x) => x.id === idA);
-        const b = attractions.find((x) => x.id === idB);
-        if (!a || !b) return 0;
-        const stA = state.live.active ? state.live.statusOverrides?.[idA] ?? 'open' : 'open';
-        const stB = state.live.active ? state.live.statusOverrides?.[idB] ?? 'open' : 'open';
-        if (stA !== 'open' && stB === 'open') return 1;
-        if (stA === 'open' && stB !== 'open') return -1;
-        const wA = getWaitInfo(a, sim.startMin, state, true, sim.calibration).effectiveWait;
-        const wB = getWaitInfo(b, sim.startMin, state, true, sim.calibration).effectiveWait;
-        return wA - wB;
+      const getSortMetric = (tok) => {
+        if (isRestPlanToken(tok)) {
+          const restId = extractRestId(tok);
+          const rest = getRestaurantById(restId);
+          if (!rest) return { closed: true, wait: 999 };
+          const st = state.live.active ? state.live.restaurantStatusOverrides?.[restId] ?? 'open' : 'open';
+          const mode = state.settings.plannedRestModes?.[restId] || getDefaultRestOrderMode(rest);
+          const wi = getRestaurantWaitInfo(rest, sim.startMin, state, {
+            orderMode: mode,
+            isNearTerm: true,
+            calibration: sim.calibration,
+          });
+          return { closed: st !== 'open', wait: wi.effectiveWait };
+        }
+        const a = attractions.find((x) => x.id === tok);
+        if (!a) return { closed: true, wait: 999 };
+        const st = state.live.active ? state.live.statusOverrides?.[tok] ?? 'open' : 'open';
+        const wi = getWaitInfo(a, sim.startMin, state, true, sim.calibration);
+        return { closed: st !== 'open', wait: wi.effectiveWait };
+      };
+
+      remaining.sort((tokA, tokB) => {
+        const mA = getSortMetric(tokA);
+        const mB = getSortMetric(tokB);
+        if (mA.closed !== mB.closed) return mA.closed ? 1 : -1;
+        return mA.wait - mB.wait;
       });
 
       state.settings.plannedOrder = [...completed, ...remaining];
@@ -687,9 +771,42 @@ async function bootstrap() {
       const completedSet = new Set(state.live.active ? state.live.completedIds || [] : []);
       const completed = (state.settings.plannedOrder || []).filter((id) => completedSet.has(id));
       const remaining = (state.settings.plannedOrder || []).filter((id) => !completedSet.has(id));
-      remaining.sort((a, b) => (rankMap.get(a) ?? 999) - (rankMap.get(b) ?? 999));
 
-      state.settings.plannedOrder = [...completed, ...remaining];
+      const remainingAttrs = remaining.filter((tok) => !isRestPlanToken(tok));
+      const remainingRests = remaining.filter((tok) => isRestPlanToken(tok));
+      remainingAttrs.sort((a, b) => (rankMap.get(a) ?? 999) - (rankMap.get(b) ?? 999));
+
+      const merged = [...remainingAttrs];
+      for (const rTok of remainingRests) {
+        const rest = getRestaurantById(extractRestId(rTok));
+        if (!rest || merged.length === 0) {
+          merged.push(rTok);
+          continue;
+        }
+        let bestInsertIdx = merged.length;
+        let bestWalk = Infinity;
+        for (let i = 0; i < merged.length; i += 1) {
+          const tok = merged[i];
+          const isR = isRestPlanToken(tok);
+          const stopObj = isR ? getRestaurantById(extractRestId(tok)) : attractions.find((a) => a.id === tok);
+          if (!stopObj) continue;
+          const tr = calcPreciseTravel({
+            fromAttrId: isR ? null : stopObj.id,
+            fromRestId: isR ? stopObj.id : null,
+            fromArea: stopObj.area,
+            toRestId: rest.id,
+            toArea: rest.area,
+            distancesData,
+          });
+          if (tr.walkMin < bestWalk) {
+            bestWalk = tr.walkMin;
+            bestInsertIdx = i + 1;
+          }
+        }
+        merged.splice(bestInsertIdx, 0, rTok);
+      }
+
+      state.settings.plannedOrder = [...completed, ...merged];
       state.settings.planMode = state.settings.plannedOrder.length > 0 ? 'planned' : 'auto';
       syncBaseOrderIfPrePlan();
       commit();
